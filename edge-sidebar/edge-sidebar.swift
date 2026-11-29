@@ -10,6 +10,7 @@ let zone: CGFloat = 28       // px inside the window's left edge that count as "
 let skipTop: CGFloat = 52    // title bar / traffic lights are left alone
 let keep: CGFloat = 340      // revealed sidebar stays while the pointer is within this many px of the left edge
 let dwell = 0.06, grace = 0.3
+let scrubWidth: CGFloat = 80 // only the left part of a tab row selects it; moving right keeps the current tab
 
 let configURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/edge-sidebar.json")
 struct Rule { let show: String; let hide: String; let activate: Bool; let collapseNew: Bool; let zone: CGFloat; var scrub: Bool = false }
@@ -123,7 +124,10 @@ func startScrub() {
 func scrubTick(_ p: CGPoint) {
   guard var s = scrub else { return }
   if Date().timeIntervalSince(s.rowsAt) > 1.5 { refreshRows() }                   // the column may have scrolled
-  let hits = s.rows.enumerated().filter { $0.element.contains(p) }
+  let hits = s.rows.enumerated().filter {
+    let row = $0.element
+    return row.contains(p) && p.x < row.minX + min(row.width, scrubWidth)
+  }
   guard hits.count == 1 else { return }                                           // off the rows, or ambiguous
   let idx = hits[0].offset + 1
   if s.shown != idx { s.shown = idx; scrub = s; showTab(idx) }
