@@ -96,9 +96,10 @@ by an agent in one evening, so it is written for one.
 For the curious. You don't need any of this to use it.
 
 - `edge-sidebar/edge-sidebar.swift` checks the pointer about 25 times a second. When it rests for 0.06 s in the
-  left 28 px of a listed app's window (Safari: 56 px), it fires that app's "show" trigger.
+  left 28 px of a listed app's window (Safari: 76 px, no hover delay), it fires that app's "show" trigger.
   When the pointer is more than 340 px from the window's left side, or leaves the window, it fires "hide".
-  These numbers are constants at the top of the file.
+  Safari hides without an added delay; other apps retain the 0.3 s grace period.
+  Defaults are constants at the top of the file; per-app delays are configurable.
 - A trigger is fired by opening `btt://trigger_named/?trigger_name=…`. The named trigger in BetterTouchTool then
   sends the keyboard shortcut, or for Safari runs an AppleScript.
 - An app's own small windows (tab previews, tooltips, popovers) are looked through, so hovering a Safari tab
@@ -109,7 +110,7 @@ For the curious. You don't need any of this to use it.
 ### Safari's vertical tab column
 
 The BTT AppleScripts select View → Tab Layout → Vertical on entry, then set the column's accessibility
-splitter (`splitter 2 of splitter group 1`) to the saved width (`~/.config/safari-tabcol-width`, default 210).
+splitter (`splitter 2 of splitter group 1`) to the saved width (`~/.config/safari-tabcol-width`, default 240).
 On exit they save the expanded width and select Compact directly, without hiding or collapsing the sidebar first.
 The AppleScripts are in `bettertouchtool/scripts/` and run with BTT's Accessibility permission.
 `safari_tabcol_toggle` switches between these same layouts. Safari's layout menu can affect multiple windows.
@@ -130,13 +131,14 @@ Edit `~/.config/edge-sidebar.json`. It is read live; no restart.
 {
   "com.apple.finder": "sidebar_opt_cmd_s",
   "com.apple.Safari": { "show": "safari_tabcol_expand", "hide": "safari_tabcol_collapse",
-                        "activate": false, "collapseNew": true, "zone": 56 }
+                        "activate": false, "collapseNew": true, "zone": 76, "hoverDelay": 0, "hideDelay": 0 }
 }
 ```
 
 - A plain name is one named trigger used for both directions (a toggle).
 - An object gives separate `show` and `hide` triggers. Optional: `activate` (false if the trigger does not need
-  the app in front), `collapseNew` (run `hide` for windows that appear), `zone` (hover width in px).
+  the app in front), `collapseNew` (run `hide` for windows that appear), `zone` (hover width in px),
+  `hoverDelay` / `hideDelay` (seconds; defaults 0.06 / 0.3, Safari uses zero).
 - Find an app's bundle identifier with `osascript -e 'id of app "Name"'`.
 
 Named triggers that ship in `triggers.json`:
