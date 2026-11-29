@@ -122,6 +122,7 @@ as you pass over it. Whichever tab you end on stays selected, no click needed.
 Only the leftmost 160 px of each tab row select tabs; moving right across the rest of the column keeps the selected tab.
 Row positions come from the `safari_tab_geometry` trigger; the switching uses Safari's own AppleScript, so macOS asks
 once whether `edge-sidebar` may control Safari. Sleeping tabs reload when you pass them.
+Physical hover tab switching was confirmed working on Safari 27.3 on 2026-11-29 after fixing asynchronous geometry loading.
 
 ## Add or change an app
 
@@ -163,7 +164,7 @@ It's a hover trick, not magic.
 - **Only the left side.** Right-hand inspectors and sidebars are not covered.
 - **Safari layout switching is experimental.** Hiding the sidebar before switching to Compact previously left a
   stuck grey column in Safari 27.3. Direct switching reclaimed the full content width in five scripted cycles.
-  Physical window-edge hover and visual rendering still need user confirmation.
+  Tab scrubbing has been confirmed by physical hover; the earlier grey-column failure remains a compatibility caution.
 
 ## Bonus: spread to maximise
 
