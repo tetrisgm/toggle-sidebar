@@ -83,7 +83,7 @@ let tracePath = FileManager.default.homeDirectoryForCurrentUser.appendingPathCom
 // as the pointer passes over it, and the last one shown stays selected. Row positions come from BetterTouchTool's "safari_tab_geometry" trigger (Accessibility), the
 // switching itself is Safari's own AppleScript (needs the one-time "control Safari" approval).
 let geometryPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/safari-tab-geometry").path
-struct Scrub { var rows: [CGRect] = []; var rowsAt = Date.distantPast; var shown: Int? = nil }
+struct Scrub { var rows: [CGRect] = []; var rowsAt = Date(); var geometryDate = Date.distantPast; var shown: Int? = nil }
 var scrub: Scrub? = nil
 let safariQueue = DispatchQueue(label: "safari")
 var pendingTab: Int? = nil
@@ -106,15 +106,18 @@ func showTab(_ index: Int) {          // coalesced: only the newest request runs
   }
 }
 func loadRows() {
-  guard let text = try? String(contentsOfFile: geometryPath, encoding: .utf8) else { return }
+  guard let state = scrub,
+        let date = (try? FileManager.default.attributesOfItem(atPath: geometryPath))?[.modificationDate] as? Date,
+        date != state.geometryDate,
+        let text = try? String(contentsOfFile: geometryPath, encoding: .utf8) else { return }
+  scrub?.geometryDate = date
   scrub?.rows = text.split(separator: "\n").compactMap { l in
     let v = l.split(separator: " ").compactMap { Double($0) }; return v.count == 4 ? CGRect(x: v[0], y: v[1], width: v[2], height: v[3]) : nil }
 }
 func refreshRows() {
   scrub?.rowsAt = Date()
   let c = NSWorkspace.OpenConfiguration(); c.activates = false
-  NSWorkspace.shared.open(URL(string: "btt://trigger_named/?trigger_name=safari_tab_geometry")!, configuration: c) { _, _ in
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { loadRows() } }
+  NSWorkspace.shared.open(URL(string: "btt://trigger_named/?trigger_name=safari_tab_geometry")!, configuration: c, completionHandler: nil)
 }
 func startScrub() {
   scrub = Scrub()
@@ -122,15 +125,16 @@ func startScrub() {
   DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { if scrub != nil { refreshRows() } }      // after the column has expanded
 }
 func scrubTick(_ p: CGPoint) {
-  guard var s = scrub else { return }
-  if Date().timeIntervalSince(s.rowsAt) > 1.5 { refreshRows() }                   // the column may have scrolled
+  loadRows() // BTT writes asynchronously; URL completion does not mean geometry is ready.
+  if let s = scrub, Date().timeIntervalSince(s.rowsAt) > 1.5 { refreshRows() }
+  guard var s = scrub else { return }                   // the column may have scrolled
   let hits = s.rows.enumerated().filter {
     let row = $0.element
     return row.contains(p) && p.x < row.minX + min(row.width, scrubWidth)
   }
   guard hits.count == 1 else { return }                                           // off the rows, or ambiguous
   let idx = hits[0].offset + 1
-  if s.shown != idx { s.shown = idx; scrub = s; showTab(idx) }
+  if s.shown != idx { s.shown = idx; scrub = s; note("scrub: select tab \(idx)"); showTab(idx) }
 }
 func endScrub() {
   guard let s = scrub else { return }
