@@ -96,7 +96,7 @@ by an agent in one evening, so it is written for one.
 For the curious. You don't need any of this to use it.
 
 - `edge-sidebar/edge-sidebar.swift` checks the pointer about 25 times a second. When it rests for 0.06 s in the
-  left 28 px of a listed app's window, it fires that app's "show" trigger.
+  left 28 px of a listed app's window (Safari: 56 px), it fires that app's "show" trigger.
   When the pointer is more than 340 px from the window's left side, or leaves the window, it fires "hide".
   These numbers are constants at the top of the file.
 - A trigger is fired by opening `btt://trigger_named/?trigger_name=…`. The named trigger in BetterTouchTool then
@@ -129,7 +129,7 @@ Edit `~/.config/edge-sidebar.json`. It is read live; no restart.
 {
   "com.apple.finder": "sidebar_opt_cmd_s",
   "com.apple.Safari": { "show": "safari_tabcol_expand", "hide": "safari_tabcol_collapse",
-                        "activate": false, "collapseNew": true, "zone": 28 }
+                        "activate": false, "collapseNew": true, "zone": 56 }
 }
 ```
 
