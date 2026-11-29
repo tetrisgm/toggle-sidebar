@@ -10,7 +10,7 @@ let zone: CGFloat = 28       // px inside the window's left edge that count as "
 let skipTop: CGFloat = 52    // title bar / traffic lights are left alone
 let keep: CGFloat = 340      // revealed sidebar stays while the pointer is within this many px of the left edge
 let dwell = 0.06, grace = 0.3
-let scrubWidth: CGFloat = 80 // only the left part of a tab row selects it; moving right keeps the current tab
+let scrubWidth: CGFloat = 100 // only the left part of a tab row selects it; moving right keeps the current tab
 
 let configURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/edge-sidebar.json")
 struct Rule { let show: String; let hide: String; let activate: Bool; let collapseNew: Bool; let zone: CGFloat; var scrub: Bool = false }
