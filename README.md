@@ -119,7 +119,7 @@ The AppleScripts are in `bettertouchtool/scripts/` and run with BTT's Accessibil
 
 **Tab scrubbing** (`"scrubTabs": true`): while the column is open, sweep the pointer down the tabs and each one shows
 as you pass over it. Whichever tab you end on stays selected, no click needed.
-Only the leftmost 100 px of each tab row select tabs; moving right across the rest of the column keeps the selected tab.
+Only the leftmost 160 px of each tab row select tabs; moving right across the rest of the column keeps the selected tab.
 Row positions come from the `safari_tab_geometry` trigger; the switching uses Safari's own AppleScript, so macOS asks
 once whether `edge-sidebar` may control Safari. Sleeping tabs reload when you pass them.
 
