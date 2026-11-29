@@ -1,6 +1,4 @@
--- Safari vertical tabs: the tab column is "splitter 2" of a browser window's split group; its value is the column width.
--- Below ~53 px Safari shows the icon-only strip. The last expanded width is kept in ~/.config/safari-tabcol-width.
--- "window 1" is not always the browser window (a tab preview or popover can be in front), so every window is tried.
+-- Switch directly to Vertical, then restore the expanded column width.
 set f to (POSIX path of (path to home folder)) & ".config/safari-tabcol-width"
 set w to 210
 try
@@ -8,12 +6,14 @@ try
 end try
 if w < 120 then set w to 210
 tell application "System Events" to tell process "Safari"
- repeat with win in windows
-  try
-   set s to splitter 2 of splitter group 1 of win
-   set v to (value of s) as real
-   if v < 80 then set value of s to w
-   exit repeat
-  end try
+ click menu item "Vertical" of menu 1 of menu item "Tab Layout" of menu "View" of menu bar item "View" of menu bar 1
+ repeat 10 times
+  repeat with win in windows
+   try
+    set value of splitter 2 of splitter group 1 of win to w
+    return
+   end try
+  end repeat
+  delay 0.05
  end repeat
 end tell

@@ -118,7 +118,7 @@ func refreshRows() {
 func startScrub() {
   scrub = Scrub()
   try? FileManager.default.removeItem(atPath: geometryPath)
-  DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { refreshRows() }      // after the column has expanded
+  DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { if scrub != nil { refreshRows() } }      // after the column has expanded
 }
 func scrubTick(_ p: CGPoint) {
   guard var s = scrub else { return }

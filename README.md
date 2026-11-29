@@ -34,7 +34,7 @@ That's it. The agent clones the repo, checks BetterTouchTool, runs the installer
    ```
 3. Rest your pointer on the left side of a Finder window. The sidebar should pop out.
 
-For Safari, also choose View → Tab Layout → Vertical. More detail, and how to remove it again, is under
+Safari switches between Compact and Vertical layouts automatically. More detail, and how to remove it again, is under
 [Install](#install).
 
 | Pointer elsewhere | Pointer on the window's left side |
@@ -42,6 +42,7 @@ For Safari, also choose View → Tab Layout → Vertical. More detail, and how t
 | ![Safari with the vertical tab column collapsed to icons](docs/safari-collapsed.png) | ![Safari with the tab column expanded](docs/safari-expanded.png) |
 | ![Claude with its sidebar hidden](docs/claude-collapsed.png) | ![Claude with its sidebar shown](docs/claude-expanded.png) |
 
+These Safari images show the earlier icon-strip behaviour; Safari now returns to Compact layout when you move away.
 Safari on top, the Claude desktop app below. (The blurry bits are my tabs and chats. Nothing to see there.)
 
 ## Apps it covers
@@ -50,7 +51,7 @@ The ones I live in. Adding your own takes about a minute (see below).
 
 | App | When the pointer rests on the window's left side | When it moves away |
 |---|---|---|
-| **Safari** (vertical tabs) | The tab column expands to show tab titles, and each tab shows as you sweep over it | It collapses to the icon-only strip. New windows start collapsed |
+| **Safari** | Switches to Vertical layout with expanded tab titles; each tab shows as you sweep over it | Switches directly to Compact layout, with no vertical tab strip. New windows start Compact |
 | **Finder** | The sidebar (Favourites, Locations, Tags) appears | It hides |
 | **Notes** | The folder list appears | It hides |
 | **Mail** | The mailbox list appears | It hides |
@@ -61,10 +62,9 @@ The ones I live in. Adding your own takes about a minute (see below).
 | **Claude** (desktop app) | The conversation sidebar appears | It hides |
 | **Codex** (desktop app) | The project / chat sidebar appears | It hides |
 
-**Safari gets special treatment.** With vertical tabs you normally pick between a wide column that eats your page
-and a skinny strip of icons you can't read. Now you get both: icons while you browse, full tab titles the moment you
-reach for them. Safari has no command for this, so toggle-sidebar sets the column's width directly, which also means
-it always ends up in the right state.
+**Safari gets special treatment.** It normally stays in Compact layout, with no vertical tab column.
+Hover at the window's left edge to switch to Vertical layout with expanded tab titles; move away to return to Compact.
+The last expanded column width is remembered.
 
 Every other app simply gets its own "toggle sidebar" keyboard shortcut, once on the way in and once on the way out
 (see Known limits).
@@ -83,7 +83,7 @@ git clone https://github.com/tetrisgm/toggle-sidebar && cd toggle-sidebar && ./i
 
 `install.sh` adds the named triggers to BetterTouchTool, builds the helper into `~/bin`, installs it as a login job,
 copies the app list to `~/.config/edge-sidebar.json` (kept if you already have one) and runs a self-check.
-For Safari, also set View → Tab Layout → Vertical.
+Safari starts in Compact layout; hovering switches it to Vertical automatically.
 
 It only adds triggers with this repo's own UUIDs (they start `5A1C`); nothing else in your BetterTouchTool setup is
 changed. It is safe to re-run, the helper needs no macOS permission of its own, and `./uninstall.sh` removes it all.
@@ -96,7 +96,7 @@ by an agent in one evening, so it is written for one.
 For the curious. You don't need any of this to use it.
 
 - `edge-sidebar/edge-sidebar.swift` checks the pointer about 25 times a second. When it rests for 0.06 s in the
-  left 28 px of a listed app's window (Safari: 56 px, its whole icon strip), it fires that app's "show" trigger.
+  left 28 px of a listed app's window, it fires that app's "show" trigger.
   When the pointer is more than 340 px from the window's left side, or leaves the window, it fires "hide".
   These numbers are constants at the top of the file.
 - A trigger is fired by opening `btt://trigger_named/?trigger_name=…`. The named trigger in BetterTouchTool then
@@ -108,12 +108,11 @@ For the curious. You don't need any of this to use it.
 
 ### Safari's vertical tab column
 
-The column is an accessibility splitter: `splitter 2 of splitter group 1` of the browser window. Setting its value
-to 40 collapses it to the icon strip (Safari settles at about 52); setting it to the saved width expands it
-(`~/.config/safari-tabcol-width`, default 210; drag the column wider once and that width is remembered).
-The AppleScripts are in `bettertouchtool/scripts/` and run inside BetterTouchTool, which has the Accessibility
-permission. They search all of Safari's windows, because a tab preview can be the frontmost one.
-`safari_tabcol_toggle` does the same as a single toggle, free to bind to a key or gesture.
+The BTT AppleScripts select View → Tab Layout → Vertical on entry, then set the column's accessibility
+splitter (`splitter 2 of splitter group 1`) to the saved width (`~/.config/safari-tabcol-width`, default 210).
+On exit they save the expanded width and select Compact directly, without hiding or collapsing the sidebar first.
+The AppleScripts are in `bettertouchtool/scripts/` and run with BTT's Accessibility permission.
+`safari_tabcol_toggle` switches between these same layouts. Safari's layout menu can affect multiple windows.
 
 ![Sweeping the pointer down Safari's tab column, each tab showing as it passes](docs/tab-scrubbing.gif)
 
@@ -130,7 +129,7 @@ Edit `~/.config/edge-sidebar.json`. It is read live; no restart.
 {
   "com.apple.finder": "sidebar_opt_cmd_s",
   "com.apple.Safari": { "show": "safari_tabcol_expand", "hide": "safari_tabcol_collapse",
-                        "activate": false, "collapseNew": true, "zone": 56 }
+                        "activate": false, "collapseNew": true, "zone": 28 }
 }
 ```
 
@@ -143,7 +142,7 @@ Named triggers that ship in `triggers.json`:
 
 | Named trigger | Sends | Used by |
 |---|---|---|
-| `safari_tabcol_expand` / `safari_tabcol_collapse` / `safari_tabcol_toggle` | AppleScript (column width) | Safari |
+| `safari_tabcol_expand` / `safari_tabcol_collapse` / `safari_tabcol_toggle` | AppleScript (Compact / Vertical layout and column width) | Safari |
 | `sidebar_opt_cmd_s` | Opt+Cmd+S | Finder, Notes |
 | `sidebar_ctrl_cmd_s` | Ctrl+Cmd+S | Mail, Music, TV, Preview, Reminders, Calendar |
 | `sidebar_cmd_b` | Cmd+B | Claude |
@@ -159,8 +158,9 @@ It's a hover trick, not magic.
 - **Apps other than Safari are toggled blindly.** The helper cannot see whether a sidebar is open. If you open one
   by hand, that app runs inverted (hides on approach) until you toggle it once more by hand.
 - **Only the left side.** Right-hand inspectors and sidebars are not covered.
-- **Safari: do not switch Tab Layout automatically.** Hiding the sidebar and then switching Vertical → Compact left
-  an empty grey column in Safari 27.3 that only quitting Safari cleared.
+- **Safari layout switching is experimental.** Hiding the sidebar before switching to Compact previously left a
+  stuck grey column in Safari 27.3. Direct switching reclaimed the full content width in five scripted cycles.
+  Physical window-edge hover and visual rendering still need user confirmation.
 
 ## Bonus: spread to maximise
 

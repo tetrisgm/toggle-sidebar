@@ -1,6 +1,31 @@
--- Safari vertical tabs: the tab column is "splitter 2" of a browser window's split group; its value is the column width.
--- Below ~53 px Safari shows the icon-only strip. The last expanded width is kept in ~/.config/safari-tabcol-width.
--- "window 1" is not always the browser window (a tab preview or popover can be in front), so every window is tried.
+-- Toggle between Compact and expanded Vertical using the same sequences as hover.
+set verticalNow to false
+tell application "System Events" to tell process "Safari"
+ repeat with win in windows
+  try
+   get value of splitter 2 of splitter group 1 of win
+   set verticalNow to true
+   exit repeat
+  end try
+ end repeat
+end tell
+if verticalNow then
+-- Remember the expanded width, then switch directly to Compact.
+-- Do not hide/collapse the sidebar first: that sequence left a grey column in Safari 27.3.
+set f to (POSIX path of (path to home folder)) & ".config/safari-tabcol-width"
+tell application "System Events" to tell process "Safari"
+ repeat with win in windows
+  try
+   set v to (value of splitter 2 of splitter group 1 of win) as real
+   if v > 80 then do shell script "printf %s " & (round v) & " > " & quoted form of f
+   exit repeat
+  end try
+ end repeat
+ click menu item "Compact" of menu 1 of menu item "Tab Layout" of menu "View" of menu bar item "View" of menu bar 1
+end tell
+
+else
+-- Switch directly to Vertical, then restore the expanded column width.
 set f to (POSIX path of (path to home folder)) & ".config/safari-tabcol-width"
 set w to 210
 try
@@ -8,17 +33,16 @@ try
 end try
 if w < 120 then set w to 210
 tell application "System Events" to tell process "Safari"
- repeat with win in windows
-  try
-   set s to splitter 2 of splitter group 1 of win
-   set v to (value of s) as real
-   if v > 80 then
-    do shell script "printf %s " & (round v) & " > " & quoted form of f
-    set value of s to 40
-   else
-    set value of s to w
-   end if
-   exit repeat
-  end try
+ click menu item "Vertical" of menu 1 of menu item "Tab Layout" of menu "View" of menu bar item "View" of menu bar 1
+ repeat 10 times
+  repeat with win in windows
+   try
+    set value of splitter 2 of splitter group 1 of win to w
+    return
+   end try
+  end repeat
+  delay 0.05
  end repeat
 end tell
+
+end if
