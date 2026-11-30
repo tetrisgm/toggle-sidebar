@@ -99,7 +99,38 @@ final class ViewerWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 }
+private final class PointerImageView: NSImageView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 final class SafariView: NSView {
+    private let pointerImage = PointerImageView()
+    private var pointerHotSpot = NSPoint.zero
+    private var lastShapeUpdate: TimeInterval = 0
+
+    func localPoint(for source: CGPoint) -> CGPoint {
+        let image = imageRect
+        return CGPoint(x: image.minX + (source.x - displayBounds.minX) * image.width / displayBounds.width,
+                       y: image.minY + (source.y - displayBounds.minY) * image.height / displayBounds.height)
+    }
+
+    func drawPointer(at source: CGPoint) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if pointerImage.superview == nil { addSubview(pointerImage) }
+        if now - lastShapeUpdate >= 0.1 || pointerImage.isHidden {
+            let cursor = NSCursor.currentSystem ?? .arrow
+            pointerImage.image = cursor.image
+            pointerImage.setFrameSize(cursor.image.size)
+            pointerHotSpot = cursor.hotSpot
+            lastShapeUpdate = now
+        }
+        let local = localPoint(for: source)
+        pointerImage.setFrameOrigin(NSPoint(x: local.x - pointerHotSpot.x, y: local.y - pointerHotSpot.y))
+        pointerImage.isHidden = false
+    }
+
+    func clearPointer() { pointerImage.isHidden = true }
+
     var targetPID: pid_t = 0
     var targetWindowID: CGWindowID?
     var loggedInputRoutes = Set<CGEventType.RawValue>()
@@ -314,7 +345,7 @@ final class SafariView: NSView {
     var terminationReady = false
     var active = false
     var heartbeat: Timer?
-    var hoverTimer: Timer?
+    var pointerDisplayLink: CADisplayLink?
     var hover: SafariHover?
     var lastHitCheck: TimeInterval = 0
     var viewerHit = false
@@ -771,7 +802,7 @@ final class SafariView: NSView {
         let configuration = SCStreamConfiguration()
         configuration.width = Int(bounds.width * 2); configuration.height = Int(bounds.height * 2)
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
-        configuration.queueDepth = 3; configuration.showsCursor = true
+        configuration.queueDepth = 3; configuration.showsCursor = false
         let stream = SCStream(filter: SCContentFilter(display: source, excludingWindows: []), configuration: configuration, delegate: self)
         self.stream = stream; frames.view = canvas
         receivedFrame = false
@@ -803,9 +834,8 @@ final class SafariView: NSView {
         hover.onToolbar = { [weak self] visible in self?.setToolbarVisible(visible) }
         hover.onFailure = { [weak self] message in self?.lastFailure = message; self?.stop() }
         try hover.setLayout("Compact")
-        hoverTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.hoverTick() }
-        }
+        pointerDisplayLink = canvas.displayLink(target: self, selector: #selector(displayDidRefresh(_:)))
+        pointerDisplayLink?.add(to: .main, forMode: .common)
         if CommandLine.arguments.contains("--verify-session"), !verifiedSession {
             try await hover.verify(); verifiedSession = true
         }
@@ -903,9 +933,7 @@ final class SafariView: NSView {
     private var nativeAppWasActive = false
 
     private func desktopPoint(for source: CGPoint) -> CGPoint {
-        let display = canvas.displayBounds, image = canvas.imageRect
-        let local = CGPoint(x: image.minX + (source.x - display.minX) * image.width / display.width,
-                            y: image.minY + (source.y - display.minY) * image.height / display.height)
+        let local = canvas.localPoint(for: source)
         let screen = window.convertPoint(toScreen: canvas.convert(local, to: nil))
         return CGPoint(x: screen.x, y: CGDisplayBounds(CGMainDisplayID()).height - screen.y)
     }
@@ -914,6 +942,7 @@ final class SafariView: NSView {
         let display = canvas.displayBounds
         guard nativePointer, !display.isEmpty else { return }
         nativePointer = false
+        canvas.clearPointer()
         let clamped = CGPoint(x: min(max(source.x, display.minX), display.maxX - 1),
                               y: min(max(source.y, display.minY), display.maxY - 1))
         let point = desktopPoint(for: clamped)
@@ -925,16 +954,16 @@ final class SafariView: NSView {
     private func trackNativePointer(_ hover: SafariHover) -> Bool {
         guard nativePointer, let point = CGEvent(source: nil)?.location else { return false }
         let display = canvas.displayBounds
-        let previous = lastNativePoint ?? point
         let inside = display.contains(point)
         let safariActive = NSWorkspace.shared.frontmostApplication?.processIdentifier == canvas.targetPID
         let switchedAway = nativeAppWasActive && !safariActive
         nativeAppWasActive = safariActive
         if !inside || !window.isVisible || window.isMiniaturized || switchedAway {
-            returnPointer(at: inside ? point : previous)
+            returnPointer(at: point)
             return true
         }
         lastNativePoint = point
+        canvas.drawPointer(at: point)
         if NSEvent.pressedMouseButtons == 0 {
             let atTop = point.y <= display.minY + 3
             if atTop || !display.insetBy(dx: 2, dy: 2).contains(point) {
@@ -946,6 +975,8 @@ final class SafariView: NSView {
         }
         return true
     }
+
+    @objc private func displayDidRefresh(_ link: CADisplayLink) { hoverTick() }
 
     func hoverTick() {
         guard active, let hover else { return }
@@ -995,6 +1026,7 @@ final class SafariView: NSView {
                         NSApp.yieldActivation(to: safari)
                         safari.activate(options: [])
                     }
+                    canvas.drawPointer(at: point)
                     nativePointer = true
                     lastNativePoint = point
                     nativeAppWasActive = NSWorkspace.shared.frontmostApplication?.processIdentifier == canvas.targetPID
@@ -1040,7 +1072,7 @@ final class SafariView: NSView {
                 let configuration = SCStreamConfiguration()
                 configuration.width = Int(bounds.width * 2); configuration.height = Int(bounds.height * 2)
                 configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
-                configuration.queueDepth = 3; configuration.showsCursor = true
+                configuration.queueDepth = 3; configuration.showsCursor = false
                 try await stream.updateConfiguration(configuration)
                 try Task.checkCancellation()
                 canvas.displayBounds = bounds
@@ -1071,7 +1103,7 @@ final class SafariView: NSView {
         returnPoint = nil
         active = false
         resizeTask?.cancel(); resizeTask = nil
-        hoverTimer?.invalidate(); hoverTimer = nil
+        pointerDisplayLink?.invalidate(); pointerDisplayLink = nil
         hover?.stop(); hover = nil
         heartbeat?.invalidate(); heartbeat = nil
         canvas.releaseButtons(); canvas.inputEnabled = false
