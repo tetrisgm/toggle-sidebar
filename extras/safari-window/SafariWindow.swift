@@ -201,18 +201,54 @@ final class SafariView: NSView {
         }
     }
     override func mouseMoved(with e: NSEvent) { postMouse(e, .mouseMoved, .left) }
+    private var pendingPress: (element: AXUIElement, down: NSEvent)?
+    private func clickableElement(at point: CGPoint) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(targetPID)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        var element: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &element) == .success else { return nil }
+        for _ in 0..<4 {
+            guard let current = element else { break }
+            let role = axValue(current, "AXRole") as? String
+            if role == "AXLink" || role == "AXButton" {
+                var actions: CFArray?
+                if AXUIElementCopyActionNames(current, &actions) == .success,
+                   (actions as? [String])?.contains(kAXPressAction as String) == true { return current }
+            }
+            guard role != "AXWebArea", let parent = axValue(current, "AXParent") else { break }
+            element = (parent as! AXUIElement)
+        }
+        return nil
+    }
     override func mouseDown(with e: NSEvent) {
         if e.modifierFlags.contains([.command, .option]) { window?.performDrag(with: e); return }
         guard inputEnabled, imageRect.contains(convert(e.locationInWindow, from: nil)) else { return }
         window?.makeFirstResponder(self)
         buttons.insert(CGMouseButton.left.rawValue)
+        let local = convert(e.locationInWindow, from: nil)
+        if e.clickCount == 1, e.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty,
+           let element = clickableElement(at: mapped(local)) {
+            pendingPress = (element, e)
+            return
+        }
         postMouse(e, .leftMouseDown, .left)
     }
     override func mouseUp(with e: NSEvent) {
         defer { buttons.remove(CGMouseButton.left.rawValue) }
+        if let press = pendingPress {
+            pendingPress = nil
+            let result = AXUIElementPerformAction(press.element, kAXPressAction as CFString)
+            // A timeout may follow a successful action. Never replay that click.
+            if result == .success || result == .cannotComplete { return }
+            postMouse(press.down, .leftMouseDown, .left)
+        }
         postMouse(e, .leftMouseUp, .left)
     }
     override func mouseDragged(with e: NSEvent) {
+        if let press = pendingPress {
+            pendingPress = nil
+            postMouse(press.down, .leftMouseDown, .left)
+        }
         postMouse(e, .leftMouseDragged, .left)
     }
     override func rightMouseDown(with e: NSEvent) { guard inputEnabled, imageRect.contains(convert(e.locationInWindow, from: nil)) else { return }; buttons.insert(CGMouseButton.right.rawValue); postMouse(e, .rightMouseDown, .right) }
@@ -248,6 +284,7 @@ final class SafariView: NSView {
         forwardKey(e); return true
     }
     func releaseButtons() {
+        if pendingPress != nil { buttons.remove(CGMouseButton.left.rawValue); pendingPress = nil }
         guard targetPID != 0 else { return }
         for raw in buttons {
             let button = CGMouseButton(rawValue: raw) ?? .left
