@@ -1,3 +1,5 @@
+#import <ApplicationServices/ApplicationServices.h>
+extern AXError _AXUIElementGetWindow(AXUIElementRef element, CGWindowID *window);
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 // CoreGraphics window-relative coordinates for process-targeted events.

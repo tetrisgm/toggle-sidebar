@@ -125,25 +125,12 @@ final class SafariView: NSView {
         return CGPoint(x: displayBounds.minX + (point.x - rect.minX) / max(rect.width, 1) * displayBounds.width,
                        y: displayBounds.minY + (point.y - rect.minY) / max(rect.height, 1) * displayBounds.height)
     }
-    private var lastWindowLookup: TimeInterval = 0
+    var pinnedWindow: AXUIElement?
     func refreshInputWindow() {
-        lastWindowLookup = ProcessInfo.processInfo.systemUptime
-        let visibleWindows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-        targetWindowID = visibleWindows.first { info in
-            guard (info[kCGWindowOwnerPID as String] as? Int32) == targetPID,
-                  (info[kCGWindowLayer as String] as? Int) == 0,
-                  let raw = info[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: raw) else { return false }
-            return frame.contains(CGPoint(x: displayBounds.midX, y: displayBounds.midY))
-                && frame.width >= displayBounds.width * 0.9 && frame.height >= displayBounds.height * 0.9
-        }?[kCGWindowNumber as String] as? CGWindowID
+        var id: CGWindowID = 0
+        targetWindowID = pinnedWindow.flatMap { _AXUIElementGetWindow($0, &id) == .success && id != 0 ? id : nil }
     }
     func postPointerEvent(_ event: CGEvent, at point: CGPoint) {
-        // Safari may replace the fullscreen transition window after capture starts.
-        if event.type == .leftMouseDown || event.type == .rightMouseDown || event.type == .otherMouseDown ||
-            (event.type == .scrollWheel && ProcessInfo.processInfo.systemUptime - lastWindowLookup >= 0.25) {
-            refreshInputWindow()
-        }
         guard targetWindowID != nil else { return }
         event.location = point
         if let targetWindowID {
@@ -167,8 +154,51 @@ final class SafariView: NSView {
         let point = mapped(local)
         guard let cg = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button) else { return }
         cg.flags = CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue))
-        cg.setIntegerValueField(.mouseEventClickState, value: Int64(event.clickCount))
+        if let original = event.cgEvent {
+            cg.timestamp = original.timestamp
+            for field in [CGEventField.mouseEventNumber, .mouseEventClickState, .mouseEventDeltaX, .mouseEventDeltaY] {
+                cg.setIntegerValueField(field, value: original.getIntegerValueField(field))
+            }
+        }
         postPointerEvent(cg, at: point)
+    }
+    private var cursorLookupPending = false
+    private var lastCursorPoint: CGPoint?
+    private var lastCursorLookup: TimeInterval = 0
+    func updateHoverCursor(at point: CGPoint?) {
+        guard let point else { lastCursorPoint = nil; return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !cursorLookupPending, point != lastCursorPoint || now - lastCursorLookup > 0.5,
+              now - lastCursorLookup > 0.045 else { return }
+        lastCursorPoint = point
+        lastCursorLookup = now
+        cursorLookupPending = true
+        let pid = targetPID
+        DispatchQueue.global(qos: .userInitiated).async {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            var element: AXUIElement?
+            AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &element)
+            var role = ""
+            for _ in 0..<4 {
+                guard let current = element else { break }
+                role = axValue(current, "AXRole") as? String ?? ""
+                if ["AXLink", "AXTextField", "AXTextArea", "AXWebArea"].contains(role) { break }
+                guard let parent = axValue(current, "AXParent") else { break }
+                element = (parent as! AXUIElement)
+            }
+            let cursorRole = role
+            DispatchQueue.main.async {
+                self.cursorLookupPending = false
+                guard self.inputEnabled, let window = self.window, window.isKeyWindow,
+                      self.imageRect.contains(self.convert(window.mouseLocationOutsideOfEventStream, from: nil)) else { return }
+                switch cursorRole {
+                case "AXLink": NSCursor.pointingHand.set()
+                case "AXTextField", "AXTextArea": NSCursor.iBeam.set()
+                default: NSCursor.arrow.set()
+                }
+            }
+        }
     }
     override func mouseMoved(with e: NSEvent) { postMouse(e, .mouseMoved, .left) }
     override func mouseDown(with e: NSEvent) {
@@ -527,12 +557,24 @@ final class SafariView: NSView {
         _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         screenAccessConfirmed = true; updatePermissionControls()
         try Task.checkCancellation()
-        guard let safariURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") else {
-            throw Failure.message("Safari could not be found on this Mac.")
+        guard let safari = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").first else {
+            throw Failure.message("Open the Safari window you want to pin.")
         }
-        // Reopening also asks Safari to surface a browser window when it is
-        // already running on another Space or has closed its last window.
-        let safari = try await NSWorkspace.shared.openApplication(at: safariURL, configuration: .init())
+        let lookup = NSAppleScript(source: """
+            tell application "Safari"
+                if (count of windows) = 0 then return 0
+                set chosen to front window
+                set miniaturized of chosen to false
+                set index of chosen to 1
+                activate
+                return id of chosen
+            end tell
+            """)
+        var lookupError: NSDictionary?
+        let chosenID = lookup?.executeAndReturnError(&lookupError).int32Value ?? 0
+        guard lookupError == nil, chosenID > 0 else {
+            throw Failure.message(lookupError == nil ? "Open the Safari window you want to pin." : "Safari could not identify its front window. Check Safari access in System Settings → Privacy & Security → Automation.")
+        }
         let app = AXUIElementCreateApplication(safari.processIdentifier)
         AXUIElementSetMessagingTimeout(app, 2)
         var candidateWindow: AXUIElement?
@@ -544,6 +586,8 @@ final class SafariView: NSView {
                 }
             }
             for w in windows {
+                var windowID: CGWindowID = 0
+                guard _AXUIElementGetWindow(w, &windowID) == .success, windowID == UInt32(chosenID) else { continue }
                 let role = axValue(w, "AXRole") as? String ?? "nil"
                 let size = sizeOf(w)
                 diagnostic("Safari candidate role=\(role) size=\(String(describing: size))")
@@ -553,29 +597,17 @@ final class SafariView: NSView {
             }
             if candidateWindow != nil { break }
             if attempt == 5 {
-                // Safari may retain tabs in a window on a vanished full-screen Space.
-                // Ask Safari itself to bring that window back before creating another.
                 let script = NSAppleScript(source: """
                     tell application "Safari"
-                        if (count of windows) > 0 then
-                            set miniaturized of front window to true
-                            set miniaturized of front window to false
-                            set index of front window to 1
-                        else
-                            make new document
-                        end if
+                        set chosen to window id \(chosenID)
+                        set miniaturized of chosen to true
+                        set miniaturized of chosen to false
+                        set index of chosen to 1
                         activate
                     end tell
                     """)
                 var error: NSDictionary?
                 script?.executeAndReturnError(&error)
-                if let error { diagnostic("Safari window recovery error=\(error[NSAppleScript.errorNumber] ?? 0)") }
-            }
-            if attempt == 15 {
-                if let item = safariMenuItem(app, menuTitle: "File", itemTitle: "New Window") {
-                    let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
-                    diagnostic("Safari new window request=\(result.rawValue)")
-                }
             }
             diagnostic("Safari window discovery attempt=\(attempt + 1) unavailable")
             try await Task.sleep(nanoseconds: 200_000_000)
@@ -716,6 +748,7 @@ final class SafariView: NSView {
         guard let source = content.displays.first(where: { $0.displayID == virtual.displayID }) else { throw Failure.message("The temporary display is missing from screen capture.") }
         // Target the captured Safari window as well as its process. The real
         // pointer is over the viewer, so WindowServer hit testing sees another window.
+        canvas.pinnedWindow = target
         canvas.refreshInputWindow()
         guard canvas.targetWindowID != nil else {
             throw Failure.message("Safari’s full-screen window is unavailable for input. Try pinning it again.")
@@ -767,6 +800,7 @@ final class SafariView: NSView {
             Task { @MainActor in
                 guard let self else { return }
                 if NSRunningApplication(processIdentifier: self.canvas.targetPID) == nil { self.stop(); return }
+                self.canvas.refreshInputWindow()
                 if let target = self.safariWindow {
                     var role: CFTypeRef?
                     if AXUIElementCopyAttributeValue(target, kAXRoleAttribute as CFString, &role) == .invalidUIElement {
@@ -881,6 +915,7 @@ final class SafariView: NSView {
             } else {
                 point = viewerHit && canvas.imageRect.contains(local) ? canvas.mapped(local) : nil
             }
+            canvas.updateHoverCursor(at: point)
             hover.tick(point, nearTop: nearTop)
         }
     }
