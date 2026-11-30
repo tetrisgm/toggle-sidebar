@@ -343,15 +343,17 @@ final class SafariView: NSView {
         for (row, button) in zip(permissionRows.arrangedSubviews, [screenPermission!, accessibilityPermission!, inputPermission!]) {
             row.isHidden = button.isHidden
         }
-        let ready = screenPermission.isHidden && accessibilityPermission.isHidden && inputPermission.isHidden
-        permissionRows.isHidden = ready || !installed
-        dragHelp.isHidden = ready || !installed
+        // Global event access can be false when macOS grants access only to Safari.
+        let ready = screenPermission.isHidden && accessibilityPermission.isHidden
+        let needsPermissions = !ready || !inputPermission.isHidden
+        permissionRows.isHidden = !needsPermissions || !installed
+        dragHelp.isHidden = !needsPermissions || !installed
         startButton.isHidden = !ready || !installed
         startButton.isEnabled = installed && ready && !busy && !active
         if !installed {
             status.stringValue = "Install first: drag Safari Window into Applications, then open that copy. Permissions are requested from the installed app."
         }
-        if continueAfterPermissions && ready && !busy && !active {
+        if continueAfterPermissions && ready && inputPermission.isHidden && !busy && !active {
             continueAfterPermissions = false
             start()
         }
@@ -402,7 +404,7 @@ final class SafariView: NSView {
             let version = ProcessInfo.processInfo.operatingSystemVersion
             let splitSettings = version.majorVersion > 27 || (version.majorVersion == 27 && version.minorVersion >= 3)
             let pane = splitSettings ? "System & App Protection Override" : "Accessibility"
-            status.stringValue = "In \(pane), select Fullscreen Window for Safari and allow it to control Safari. Use + if it’s missing."
+            status.stringValue = "In \(pane), select Fullscreen Window for Safari and allow it to control Safari. Then return and click Pin Safari in Fullscreen Window."
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                 if !NSWorkspace.shared.open(url) {
                     status.stringValue = "Open System Settings → Privacy & Security → \(pane) and select Fullscreen Window for Safari."
@@ -419,7 +421,7 @@ final class SafariView: NSView {
     }
     @objc func start() {
         guard installed, !busy, !active else { return }
-        guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
+        guard AXIsProcessTrusted() else {
             updatePermissionControls()
             status.stringValue = "Allow the remaining permissions before pinning Safari."
             return
