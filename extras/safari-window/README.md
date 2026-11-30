@@ -1,0 +1,79 @@
+# Safari Window prototype
+
+An experimental, standalone macOS viewer for the real Safari app. It creates a temporary
+1440 × 900 virtual display, moves a Safari window there, enters full screen, and streams
+that display into a normal desktop window. No BetterDisplay, BTT, VM, or login job is needed.
+Safari still has a full-screen Space on the virtual display; the physical displays stay on their desktops.
+
+## Build and open
+
+Requires macOS 14 or later and the Xcode command line tools:
+
+```sh
+extras/safari-window/build.sh
+open "$HOME/Applications/Safari Window.app"
+```
+
+The builder refuses to overwrite an existing app. Supply a new output path for another build:
+
+```sh
+extras/safari-window/build.sh "/tmp/Safari Window.app"
+```
+
+This is an ad hoc signed local build, not a notarized release.
+
+## Try it
+
+1. Open a normal Safari browser window.
+2. In Safari Window, use **Enable Screen Recording** and **Enable Accessibility**.
+   Each button requests access and opens the relevant System Settings pane. Approve access yourself;
+   the app does not grant permissions or change security settings.
+3. If macOS requires a relaunch, quit and reopen Safari Window. Click **Start Safari Window**.
+4. The viewer becomes borderless. Test clicking, typing, scrolling, and moving toward the top edge.
+5. **Command–Option–drag** moves the viewer. Resize using its edges.
+6. **Command–period** restores Safari and the setup controls. **Command–Q** restores Safari and quits.
+
+The first normal-size Safari window in Accessibility window order is selected. Its original position
+and size are remembered in memory. If “Always Show Toolbar in Full Screen” was checked, the app
+turns it off for the session and restores it on exit. Setup errors and ordinary termination run the
+same restoration path. The virtual display is owned by the process and disappears when it exits.
+
+## What is verified
+
+- The app compiles and its local signature verifies.
+- A live virtual display can be created and removed; the original display set is restored.
+- Coordinate mapping handles an offset display and letterboxing at the corners and centre.
+- The initial native UI renders with permission buttons.
+
+Capture, native full-screen toolbar reveal, clicks, scrolling, keyboard shortcuts, resizing, and
+restoration of a real Safari session still require a permission-enabled physical test. Do not treat
+this prototype as a verified replacement for normal Safari browsing.
+
+## Prototype limits
+
+- Uses unpublished CoreGraphics virtual-display interfaces. A macOS update may break them.
+- Sends input directly to Safari's process without warping the system pointer. Some native controls
+  may depend on the real pointer or focus and ignore these events; this is the main experiment.
+- The virtual display stays at 1440 × 900; resizing the viewer scales the image and preserves its
+  aspect ratio, rather than changing Safari's layout resolution.
+- The existing edge-sidebar helper sees the viewer as a different app. Its hover tab reveal and
+  scrubbing are not yet integrated into this viewer.
+- Command–Q and Command–period belong to the wrapper. Native trackpad pinch/swipe gestures, IME
+  composition, cross-app drag and drop, and protected video capture are not implemented or verified.
+- Force-killing the app removes the display but cannot run its explicit Safari restoration steps.
+- App-specific UI lookup currently expects English Safari menu labels.
+
+## Development checks
+
+Use the executable inside a built app:
+
+```sh
+"$HOME/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-mapping
+"$HOME/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-display
+```
+
+The second check briefly adds a display, then verifies the original active-display IDs are restored.
+Run it only when no other display configuration is changing.
+
+The private API declarations were checked against
+[Chromium's virtual display tests](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/display/mac/test/virtual_display_util_mac.mm).

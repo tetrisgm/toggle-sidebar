@@ -205,3 +205,10 @@ installed by default: `bettertouchtool/restore.sh extras.json` adds them.
 
 `IF` actions carry an archived NSPredicate in `BTTIfConditionData`; `bettertouchtool/pred.swift` generates it from a
 format string.
+
+## Experimental: full-screen Safari in a desktop window
+
+[Safari Window](extras/safari-window/README.md) is a standalone prototype that views the real Safari app
+running full screen on a temporary virtual display. It includes permission buttons and a restore command.
+Virtual display creation and coordinate mapping are checked; interactive browsing still needs physical
+verification. It is separate from the installed sidebar helper.
