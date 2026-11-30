@@ -75,6 +75,8 @@ final class ViewerWindow: NSWindow {
 }
 final class SafariView: NSView {
     var targetPID: pid_t = 0
+    var targetWindowID: CGWindowID?
+    var loggedInputRoutes = Set<CGEventType.RawValue>()
     var displayBounds = CGRect.zero
     var inputEnabled = false
     var buttons = Set<CGMouseButton.RawValue>()
@@ -97,6 +99,18 @@ final class SafariView: NSView {
         return CGPoint(x: displayBounds.minX + (point.x - rect.minX) / max(rect.width, 1) * displayBounds.width,
                        y: displayBounds.minY + (point.y - rect.minY) / max(rect.height, 1) * displayBounds.height)
     }
+    func postPointerEvent(_ event: CGEvent, at point: CGPoint) {
+        event.location = point
+        if let targetWindowID {
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(targetWindowID))
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(targetWindowID))
+        }
+        if event.type == .leftMouseDown || event.type == .scrollWheel,
+           loggedInputRoutes.insert(event.type.rawValue).inserted {
+            diagnostic("pointer event type=\(event.type.rawValue) destination=\(targetWindowID ?? 0) insideDisplay=\(displayBounds.contains(point))")
+        }
+        event.postToPid(targetPID)
+    }
     func postMouse(_ event: NSEvent, _ type: CGEventType, _ button: CGMouseButton) {
         guard inputEnabled else { return }
         let local = convert(event.locationInWindow, from: nil)
@@ -105,7 +119,7 @@ final class SafariView: NSView {
         guard let cg = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button) else { return }
         cg.flags = CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue))
         cg.setIntegerValueField(.mouseEventClickState, value: Int64(event.clickCount))
-        cg.postToPid(targetPID)
+        postPointerEvent(cg, at: point)
     }
     override func mouseMoved(with e: NSEvent) { postMouse(e, .mouseMoved, .left) }
     override func mouseDown(with e: NSEvent) {
@@ -127,8 +141,7 @@ final class SafariView: NSView {
         guard let cg = e.cgEvent?.copy() else { return }
         let local = convert(e.locationInWindow, from: nil)
         guard imageRect.contains(local) else { return }
-        cg.location = mapped(local)
-        cg.postToPid(targetPID)
+        postPointerEvent(cg, at: mapped(local))
     }
     override func keyDown(with e: NSEvent) { forwardKey(e) }
     override func keyUp(with e: NSEvent) { forwardKey(e) }
@@ -592,6 +605,17 @@ final class SafariView: NSView {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         try Task.checkCancellation()
         guard let source = content.displays.first(where: { $0.displayID == virtual.displayID }) else { throw Failure.message("The temporary display is missing from screen capture.") }
+        // Target the captured Safari window as well as its process. The real
+        // pointer is over the viewer, so WindowServer hit testing sees another window.
+        canvas.targetWindowID = content.windows.first {
+            $0.owningApplication?.processID == safari.processIdentifier &&
+            $0.windowLayer == 0 &&
+            abs($0.frame.width - bounds.width) < 4 &&
+            abs($0.frame.height - bounds.height) < 4 &&
+            bounds.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY))
+        }?.windowID
+        canvas.loggedInputRoutes.removeAll()
+        diagnostic("capture input destination=\(canvas.targetWindowID ?? 0)")
         let configuration = SCStreamConfiguration()
         configuration.width = Int(bounds.width * 2); configuration.height = Int(bounds.height * 2)
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
