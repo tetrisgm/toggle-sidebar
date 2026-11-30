@@ -164,6 +164,10 @@ final class SafariView: NSView {
 }
 
 @MainActor final class ViewerDragBar: NSVisualEffectView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+    override var mouseDownCanMoveWindow: Bool { false }
     override func mouseDown(with event: NSEvent) {
         window?.performDrag(with: event)
     }
@@ -193,6 +197,7 @@ final class SafariView: NSView {
     let stopButton = NSButton(title: "Restore Safari", target: nil, action: nil)
     let canvas = SafariView()
     let dragBar = ViewerDragBar()
+    let dragLabel = NSTextField(labelWithString: "Drag to move")
     let frames = Frames()
     var display: SidebarVirtualDisplay?
     var stream: SCStream?
@@ -324,14 +329,14 @@ final class SafariView: NSView {
         dragBar.isHidden = true
         dragBar.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(dragBar)
-        let grip = NSTextField(labelWithString: "Drag to move")
+        let grip = dragLabel
         grip.font = .systemFont(ofSize: 12, weight: .medium)
         grip.translatesAutoresizingMaskIntoConstraints = false
         dragBar.addSubview(grip)
         NSLayoutConstraint.activate([
-            dragBar.topAnchor.constraint(equalTo: content.topAnchor),
+            dragBar.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
             dragBar.centerXAnchor.constraint(equalTo: content.centerXAnchor),
-            dragBar.widthAnchor.constraint(equalToConstant: 220),
+            dragBar.widthAnchor.constraint(equalToConstant: 112),
             dragBar.heightAnchor.constraint(equalToConstant: 30),
             grip.centerXAnchor.constraint(equalTo: dragBar.centerXAnchor),
             grip.centerYAnchor.constraint(equalTo: dragBar.centerYAnchor)
@@ -594,6 +599,7 @@ final class SafariView: NSView {
         window.center()
         window.styleMask = [.borderless, .resizable]
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
+        dragBar.isHidden = false
         active = true; canvas.inputEnabled = true; stopButton.isEnabled = true
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); window.makeFirstResponder(canvas)
         status.stringValue = "Safari is full screen on the temporary display. Test clicks, scrolling and typing. ⌘. restores Safari. Input forwarding is experimental."
@@ -636,17 +642,22 @@ final class SafariView: NSView {
     }
 
     func setToolbarVisible(_ visible: Bool) {
-        guard let item = toolbarMenuItem() else { return }
+        guard let item = toolbarMenuItem() else {
+            diagnostic("viewer toolbar menu item unavailable")
+            return
+        }
         let checked = !(axValue(item, "AXMenuItemMarkChar") as? String ?? "").isEmpty
-        if checked != visible { AXUIElementPerformAction(item, kAXPressAction as CFString) }
-        diagnostic("viewer toolbar \(visible ? "shown" : "hidden")")
+        if checked != visible {
+            let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
+            diagnostic("viewer toolbar requested visible=\(visible) result=\(result.rawValue)")
+        }
     }
     func hoverTick() {
         guard active, let hover, window.isVisible, !window.isMiniaturized else { return }
         let mouse = NSEvent.mouseLocation
         let local = canvas.convert(window.convertPoint(fromScreen: mouse), from: nil)
         guard window.frame.contains(mouse), canvas.imageRect.contains(local) else {
-            dragBar.isHidden = true
+            dragLabel.alphaValue = 0.55
             hover.tick(nil)
             return
         }
@@ -664,12 +675,11 @@ final class SafariView: NSView {
                 }
             }
         }
-        let centered = abs(local.x - canvas.bounds.midX) <= 110
-        let depth = canvas.isFlipped ? local.y - canvas.bounds.minY : canvas.bounds.maxY - local.y
-        let overDragBar = centered && depth <= (dragBar.isHidden ? 8 : 30)
-        dragBar.isHidden = !viewerHit || !overDragBar
+        let depth = local.y - canvas.bounds.minY
+        let nearTop = viewerHit && depth <= 36
+        dragLabel.alphaValue = nearTop ? 1 : 0.55
         if NSEvent.pressedMouseButtons == 0 {
-            hover.tick(viewerHit && dragBar.isHidden ? canvas.mapped(local) : nil)
+            hover.tick(viewerHit ? canvas.mapped(local) : nil, nearTop: nearTop)
         }
     }
     func viewportSize(_ size: CGSize) -> CGSize {

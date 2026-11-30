@@ -106,11 +106,11 @@ struct HoverIntent {
         }
         rowElements = elements; rows = frames; lastRows = ProcessInfo.processInfo.systemUptime
     }
-    func tick(_ point: CGPoint?) {
+    func tick(_ point: CGPoint?, nearTop: Bool = false) {
         guard !stopped, !testing else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let inWindow = point.map { bounds.contains($0) } ?? false
-        if let p = point, inWindow, p.y < bounds.minY + 8 {
+        if nearTop && inWindow {
             setToolbar(true)
         } else if point == nil || !inWindow || (point!.y > bounds.minY + 100) { setToolbar(false) }
         guard let p = point, inWindow else { intent.reset(); request(false); return }
@@ -125,7 +125,7 @@ struct HoverIntent {
                     if index != shown { shown = index; select(index); diagnostic("viewer hover tab=\(index)") }
                 }
             }
-        } else if x < zone, p.y > bounds.minY + 8 {
+        } else if x < zone, !nearTop {
             if intent.settled(p, at: now, delay: dwell, slop: slop) { request(true) }
         } else { intent.reset() }
     }
