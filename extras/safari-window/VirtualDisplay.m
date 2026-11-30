@@ -33,8 +33,8 @@
     d.vendorID = 0x5A1C;
     d.productID = 1;
     d.serialNum = d.serialNumber = arc4random_uniform(0x7ffffffe) + 1;
-    d.maxPixelsWide = width;
-    d.maxPixelsHigh = height;
+    d.maxPixelsWide = 8192;
+    d.maxPixelsHigh = 8192;
     d.sizeInMillimeters = CGSizeMake(width * 25.4 / 110, height * 25.4 / 110);
     d.redPrimary = CGPointMake(0.64, 0.33);
     d.greenPrimary = CGPointMake(0.30, 0.60);
@@ -43,11 +43,15 @@
     d.queue = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
     _display = [[CGVirtualDisplay alloc] initWithDescriptor:d];
     if (!_display) return nil;
-    CGVirtualDisplaySettings *settings = [CGVirtualDisplaySettings new];
-    settings.hiDPI = 0;
-    settings.modes = @[[[CGVirtualDisplayMode alloc] initWithWidth:width height:height refreshRate:60]];
-    if (![_display applySettings:settings]) return nil;
+    if (![self resizeToWidth:width height:height]) return nil;
     return self;
+}
+- (BOOL)resizeToWidth:(unsigned int)width height:(unsigned int)height {
+    if (width < 320 || height < 240 || width > 4096 || height > 4096) return NO;
+    CGVirtualDisplaySettings *settings = [CGVirtualDisplaySettings new];
+    settings.hiDPI = 1;
+    settings.modes = @[[[CGVirtualDisplayMode alloc] initWithWidth:width height:height refreshRate:60]];
+    return [_display applySettings:settings];
 }
 - (CGDirectDisplayID)displayID { return _display.displayID; }
 @end

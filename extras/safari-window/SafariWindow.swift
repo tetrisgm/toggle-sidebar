@@ -157,6 +157,7 @@ final class SafariView: NSView {
     var screenAccessConfirmed = false
     var canvasTop: NSLayoutConstraint!
     var startTask: Task<Void, Never>?
+    var resizeTask: Task<Void, Never>?
     var signalSources: [DispatchSourceSignal] = []
     let status = NSTextField(wrappingLabelWithString: "")
     let startButton = NSButton(title: "Start Safari Window", target: nil, action: nil)
@@ -327,8 +328,9 @@ final class SafariView: NSView {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         let live = activeDisplays()
-        guard let bounds = live[virtual.displayID], bounds.origin == desiredOrigin,
+        guard let initialBounds = live[virtual.displayID], initialBounds.origin == desiredOrigin,
               originalDisplays.allSatisfy({ live[$0.key] == $0.value }) else { throw Failure.message("macOS did not settle on the requested display layout; Safari was not moved.") }
+        var bounds = initialBounds
         diagnostic("virtual display \(virtual.displayID) bounds=\(bounds)")
         canvas.displayBounds = bounds; canvas.targetPID = safari.processIdentifier
         // Accommodate Safari's actual minimum size instead of assuming it accepts a shrink request.
@@ -354,12 +356,16 @@ final class SafariView: NSView {
         if let item = toolbarMenuItem(), let mark = axValue(item, "AXMenuItemMarkChar") as? String, !mark.isEmpty {
             if AXUIElementPerformAction(item, kAXPressAction as CFString) == .success { toolbarChanged = true }
         }
+        // Once Safari is full screen, shrink the monitor to the actual desktop window size.
+        // Safari then lays out the page at that size, rather than scaling a larger desktop.
+        bounds = try await resizeDisplay(to: window.contentView!.bounds.size)
+        canvas.displayBounds = bounds
         try Task.checkCancellation()
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         try Task.checkCancellation()
         guard let source = content.displays.first(where: { $0.displayID == virtual.displayID }) else { throw Failure.message("The temporary display is missing from screen capture.") }
         let configuration = SCStreamConfiguration()
-        configuration.width = Int(bounds.width); configuration.height = Int(bounds.height)
+        configuration.width = Int(bounds.width * 2); configuration.height = Int(bounds.height * 2)
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         configuration.queueDepth = 3; configuration.showsCursor = false
         let stream = SCStream(filter: SCContentFilter(display: source, excludingWindows: []), configuration: configuration, delegate: self)
@@ -378,9 +384,7 @@ final class SafariView: NSView {
         try Task.checkCancellation()
         controls.isHidden = true; status.isHidden = true; canvasTop.constant = 0
         window.styleMask = [.borderless, .resizable]
-        window.contentAspectRatio = NSSize(width: bounds.width, height: bounds.height)
-        let viewerWidth = window.contentView!.bounds.width
-        window.setContentSize(NSSize(width: viewerWidth, height: viewerWidth * bounds.height / bounds.width))
+        window.contentResizeIncrements = NSSize(width: 1, height: 1)
         active = true; canvas.inputEnabled = true; stopButton.isEnabled = true
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); window.makeFirstResponder(canvas)
         status.stringValue = "Safari is full screen on the temporary display. Test clicks, scrolling and typing. ⌘. restores Safari. Input forwarding is experimental."
@@ -404,6 +408,56 @@ final class SafariView: NSView {
         return nil
     }
 
+    func viewportSize(_ size: CGSize) -> CGSize {
+        CGSize(width: min(4096, max(640, size.width.rounded())), height: min(4096, max(480, size.height.rounded())))
+    }
+    func resizeDisplay(to size: CGSize) async throws -> CGRect {
+        try Task.checkCancellation()
+        guard let display else { throw Failure.message("The temporary display is unavailable.") }
+        let requested = viewportSize(size)
+        let previous = CGDisplayBounds(display.displayID)
+        guard display.resize(toWidth: UInt32(requested.width), height: UInt32(requested.height)) else {
+            throw Failure.message("macOS refused the new viewer resolution.")
+        }
+        for _ in 0..<60 {
+            let bounds = CGDisplayBounds(display.displayID)
+            if bounds.size == requested, CGDisplayIsActive(display.displayID) != 0 {
+                let live = activeDisplays()
+                guard originalDisplays.allSatisfy({ live[$0.key] == $0.value }), bounds.origin == previous.origin else {
+                    throw Failure.message("Display resizing changed the monitor arrangement; restoring Safari.")
+                }
+                diagnostic("viewport size=\(requested) pixels=\(CGDisplayPixelsWide(display.displayID))x\(CGDisplayPixelsHigh(display.displayID))")
+                return bounds
+            }
+            try await Task.sleep(nanoseconds: 33_000_000)
+        }
+        throw Failure.message("The virtual display did not adopt the viewer's resolution.")
+    }
+    func windowDidResize(_ notification: Notification) {
+        guard active, !busy, resizeTask == nil, viewportSize(canvas.bounds.size) != canvas.displayBounds.size else { return }
+        resizeTask = Task { @MainActor [self] in
+            defer { resizeTask = nil }
+            do {
+                try await Task.sleep(nanoseconds: 50_000_000)
+                guard active, let stream else { return }
+                let bounds = try await resizeDisplay(to: canvas.bounds.size)
+                let configuration = SCStreamConfiguration()
+                configuration.width = Int(bounds.width * 2); configuration.height = Int(bounds.height * 2)
+                configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+                configuration.queueDepth = 3; configuration.showsCursor = false
+                try await stream.updateConfiguration(configuration)
+                try Task.checkCancellation()
+                canvas.displayBounds = bounds
+                // If the user kept resizing while macOS applied the mode, pick up the latest dimensions.
+                DispatchQueue.main.async { [weak self] in self?.windowDidResize(notification) }
+            } catch is CancellationError {
+            } catch {
+                diagnostic("resize error: \(error.localizedDescription)")
+                resizeTask = nil
+                stop()
+            }
+        }
+    }
     @objc func stop() {
         guard !busy else { return }
         busy = true
@@ -414,6 +468,8 @@ final class SafariView: NSView {
         }
     }
     func restore() async {
+        active = false
+        resizeTask?.cancel(); resizeTask = nil
         heartbeat?.invalidate(); heartbeat = nil
         canvas.releaseButtons(); canvas.inputEnabled = false
         frames.onFrame = nil
@@ -463,12 +519,25 @@ final class SafariView: NSView {
 }
 
 if CommandLine.arguments.contains("--self-test-display") {
+    setbuf(stdout, nil)
     let before = Set(NSScreen.screens.map { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as! NSNumber).uint32Value })
     autoreleasepool {
         let display = SidebarVirtualDisplay(width: 1440, height: 900)
         precondition(display != nil, "virtual display creation failed")
         precondition(CGDisplayIsOnline(display!.displayID) != 0, "virtual display is offline")
         print("PASS: temporary display online, 1440×900")
+        let id = display!.displayID
+        precondition(display!.resize(toWidth: 1000, height: 700), "mode resize failed")
+        for _ in 0..<60 {
+            if CGDisplayBounds(display!.displayID).size == CGSize(width: 1000, height: 700), CGDisplayIsActive(id) != 0 { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.033))
+        }
+        precondition(display!.displayID == id, "mode resize changed display identity")
+        precondition(CGDisplayBounds(id).size == CGSize(width: 1000, height: 700), "logical viewport did not resize")
+        print("PASS: same active display resizes to 1000×700 logical points")
+        let virtualScreen = NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id }
+        print("Reported backing scale:", virtualScreen?.backingScaleFactor ?? 0)
+
     }
     Thread.sleep(forTimeInterval: 1)
     var ids = [CGDirectDisplayID](repeating: 0, count: 32); var count: UInt32 = 0

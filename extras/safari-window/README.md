@@ -36,7 +36,7 @@ build, not a notarized release.
    Each permission button disappears after access is recognised, including when returning from Settings.
 3. If macOS requires a relaunch, quit and reopen Safari Window. Click **Start Safari Window**.
 4. The viewer becomes borderless. Test clicking, typing, scrolling, and moving toward the top edge.
-5. **Command–Option–drag** moves the viewer. Resize using its edges; the active viewer preserves the virtual display’s aspect ratio.
+5. **Command–Option–drag** moves the viewer. Resize using its edges; Safari’s logical viewport follows the viewer so pages reflow at normal size.
 6. **Command–period** restores Safari and the setup controls. **Command–Q** restores Safari and quits.
 
 The first normal-size Safari window in Accessibility window order is selected. Its original position
@@ -56,6 +56,8 @@ Diagnostics without tab titles or page content are in `~/Library/Logs/safari-win
 - A real Safari window reaches full screen on the virtual display, and its page renders in the borderless viewer.
 - Physical display origins are preserved during setup and restored when the viewer exits.
 - Input forwarding was reported working by the user.
+- Resizing the viewer from 1200 × 800 to 1000 × 700 changes both the virtual display and Safari’s full-screen
+  window to those logical dimensions, with Retina backing scale 2, then restores 1200 × 800.
 
 Native toolbar reveal on hover, individual input types, keyboard shortcuts, resizing, and full
 restoration of a real Safari session still need further physical testing. Do not treat
@@ -66,9 +68,10 @@ this prototype as a verified replacement for normal Safari browsing.
 - Uses unpublished CoreGraphics virtual-display interfaces. A macOS update may break them.
 - Sends input directly to Safari's process without warping the system pointer. Some native controls
   may depend on the real pointer or focus and ignore these events; this is the main experiment.
-- The virtual display resolution is selected at startup to accommodate Safari’s existing window and
-  match the viewer’s proportions. Resizing the active viewer scales the image and preserves this aspect
-  ratio, rather than changing Safari’s layout resolution.
+- Setup briefly uses a larger virtual display to accommodate Safari’s normal window minimum size.
+  After Safari enters full screen, the display switches to the viewer’s logical dimensions. It follows
+  live resizing with coalesced updates and uses 2× backing resolution for Retina text. Sizes are limited
+  to 640–4096 points wide and 480–4096 points high.
 - The existing edge-sidebar helper sees the viewer as a different app. Its hover tab reveal and
   scrubbing are not yet integrated into this viewer.
 - Command–Q and Command–period belong to the wrapper. Native trackpad pinch/swipe gestures, IME
