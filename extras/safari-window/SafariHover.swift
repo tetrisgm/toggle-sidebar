@@ -33,7 +33,7 @@ struct HoverIntent {
     private var dwell = 0.04
     private var slop: CGFloat = 8
     private let keep: CGFloat = 340
-    private let scrubWidth: CGFloat = 160
+    private var lastSelectionAttempt: TimeInterval = 0
     var testing = false
 
     init(window: AXUIElement, app: AXUIElement, bounds: CGRect) {
@@ -116,13 +116,18 @@ struct HoverIntent {
         guard let p = point, inWindow else { intent.reset(); request(false); return }
         let x = p.x - bounds.minX
         if desired {
-            if x > keep { intent.reset(); request(false); return }
+            if x > max(keep, (rows.map(\.maxX).max() ?? bounds.minX) - bounds.minX) { intent.reset(); request(false); return }
             if revealed, transition == nil {
                 if now - lastRows > 0.4 { readRows() }
-                let hits = rows.enumerated().filter { $0.element.contains(p) && p.x < $0.element.minX + scrubWidth }
+                let hits = rows.enumerated().filter { $0.element.contains(p) }
                 if hits.count == 1 {
                     let index = hits[0].offset + 1
-                    if index != shown { shown = index; select(index); diagnostic("viewer hover tab=\(index)") }
+                    if index != shown || now - lastSelectionAttempt >= 0.25 {
+                        lastSelectionAttempt = now
+                        shown = index
+                        let row = rowElements[index - 1]
+                        if (axValue(row, "AXValue") as? NSNumber)?.boolValue != true { select(index) }
+                    }
                 }
             }
         } else if x < zone, !nearTop {

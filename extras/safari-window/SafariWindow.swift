@@ -88,8 +88,6 @@ final class SafariView: NSView {
     var targetWindowID: CGWindowID?
     var loggedInputRoutes = Set<CGEventType.RawValue>()
     var displayBounds = CGRect.zero
-    var pressedControl: AXUIElement?
-    var controlDown: NSEvent?
     var inputEnabled = false
     var buttons = Set<CGMouseButton.RawValue>()
     override var acceptsFirstResponder: Bool { true }
@@ -162,38 +160,13 @@ final class SafariView: NSView {
         guard inputEnabled, imageRect.contains(convert(e.locationInWindow, from: nil)) else { return }
         window?.makeFirstResponder(self)
         buttons.insert(CGMouseButton.left.rawValue)
-        if e.clickCount == 1, e.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty {
-            let point = mapped(convert(e.locationInWindow, from: nil))
-            var element: AXUIElement?
-            AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(targetPID), Float(point.x), Float(point.y), &element)
-            for _ in 0..<5 {
-                guard let hit = element else { break }
-                let role = axValue(hit, "AXRole") as? String
-                if ["AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(role ?? "") {
-                    pressedControl = hit
-                    controlDown = e
-                    return
-                }
-                guard let parent = axValue(hit, "AXParent"), CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
-                element = (parent as! AXUIElement)
-            }
-        }
         postMouse(e, .leftMouseDown, .left)
     }
     override func mouseUp(with e: NSEvent) {
-        defer { pressedControl = nil; controlDown = nil; buttons.remove(CGMouseButton.left.rawValue) }
-        if let pressedControl {
-            if AXUIElementPerformAction(pressedControl, kAXPressAction as CFString) == .success { return }
-            if let controlDown { postMouse(controlDown, .leftMouseDown, .left) }
-        }
+        defer { buttons.remove(CGMouseButton.left.rawValue) }
         postMouse(e, .leftMouseUp, .left)
     }
     override func mouseDragged(with e: NSEvent) {
-        if let controlDown {
-            postMouse(controlDown, .leftMouseDown, .left)
-            self.controlDown = nil
-            pressedControl = nil
-        }
         postMouse(e, .leftMouseDragged, .left)
     }
     override func rightMouseDown(with e: NSEvent) { guard inputEnabled, imageRect.contains(convert(e.locationInWindow, from: nil)) else { return }; buttons.insert(CGMouseButton.right.rawValue); postMouse(e, .rightMouseDown, .right) }
@@ -229,9 +202,6 @@ final class SafariView: NSView {
         forwardKey(e); return true
     }
     func releaseButtons() {
-        if pressedControl != nil { buttons.remove(CGMouseButton.left.rawValue) }
-        pressedControl = nil
-        controlDown = nil
         guard targetPID != 0 else { return }
         for raw in buttons {
             let button = CGMouseButton(rawValue: raw) ?? .left
