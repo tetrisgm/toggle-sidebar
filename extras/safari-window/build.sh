@@ -20,5 +20,5 @@ print(identities[0] if len(identities) == 1 else '-')
 SIGNING
 )
 fi
-codesign --force --sign "$SIGN_IDENTITY" --identifier local.toggle-sidebar.safari-window "$OUT"
+codesign --force --sign "$SIGN_IDENTITY" --identifier local.toggle-sidebar.safari-viewer "$OUT"
 print "Built: $OUT"

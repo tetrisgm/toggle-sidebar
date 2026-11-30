@@ -219,14 +219,20 @@ final class SafariView: NSView {
         }
     }
     @objc func requestScreenPermission() {
-        if CGPreflightScreenCaptureAccess() {
-            status.stringValue = "Screen Recording is enabled. Enable Accessibility if needed, then click Start."
-            return
+        status.stringValue = "Requesting Screen Recording access…"
+        Task { @MainActor in
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                diagnostic("ScreenCaptureKit access succeeded; displays=\(content.displays.count)")
+                status.stringValue = "Screen Recording access works. Enable Accessibility if needed, then click Start."
+            } catch {
+                diagnostic("ScreenCaptureKit permission request: \(error.localizedDescription)")
+                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+                status.stringValue = "Screen Recording denied. In Settings use + to add /Applications/Safari Window.app and enable it. Relaunch if macOS asks."
+            }
         }
-        CGRequestScreenCaptureAccess()
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
-        status.stringValue = "Enable Safari Window in Screen Recording. If macOS asks, quit and reopen this app, then click Start."
     }
+
     @objc func requestAccessibilityPermission() {
         if AXIsProcessTrusted() {
             status.stringValue = "Accessibility is enabled. Enable Screen Recording if needed, then click Start."
@@ -244,7 +250,7 @@ final class SafariView: NSView {
     }
     @objc func start() {
         guard !busy, !active else { return }
-        guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else {
+        guard AXIsProcessTrusted() else {
             status.stringValue = "Permission needed. Click Enable Screen Recording and Enable Accessibility, approve the macOS prompts, then click Start again."
             return
         }
@@ -256,6 +262,9 @@ final class SafariView: NSView {
         }
     }
     func setup() async throws {
+        // Ask the capture API before moving Safari or creating any display.
+        _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        try Task.checkCancellation()
         guard let safari = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").first else { throw Failure.message("Open Safari with a normal window first.") }
         let app = AXUIElementCreateApplication(safari.processIdentifier)
         AXUIElementSetMessagingTimeout(app, 2)

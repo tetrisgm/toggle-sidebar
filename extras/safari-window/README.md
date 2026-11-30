@@ -22,14 +22,16 @@ extras/safari-window/build.sh "/tmp/Safari Window.app"
 
 The builder uses an existing Developer ID Application identity when exactly one is available,
 otherwise it falls back to ad hoc signing. Set `SAFARI_WINDOW_SIGN_IDENTITY` to choose an identity.
-Keep the signing identity stable to retain macOS permission approvals across builds. This is a local
+Keep the signing identity stable to retain macOS permission approvals across builds.
+The signed prototype uses bundle identifier `local.toggle-sidebar.safari-viewer`; the earlier ad hoc
+test identifier is retired because macOS retained stale signing requirements for it. This is a local
 build, not a notarized release.
 
 ## Try it
 
 1. Open a normal Safari browser window.
 2. In Safari Window, use **Enable Screen Recording** and **Enable Accessibility**.
-   Each button requests access and opens the relevant System Settings pane. Approve access yourself;
+   The buttons request access and open the relevant System Settings pane when needed. Approve access yourself;
    the app does not grant permissions or change security settings.
 3. If macOS requires a relaunch, quit and reopen Safari Window. Click **Start Safari Window**.
 4. The viewer becomes borderless. Test clicking, typing, scrolling, and moving toward the top edge.
