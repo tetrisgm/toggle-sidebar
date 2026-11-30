@@ -1,0 +1,63 @@
+import Cocoa
+
+// A failed developer check should exit with an error, not open a macOS crash dialog.
+func require(_ condition: @autoclosure () -> Bool, _ message: String = "check failed") {
+    guard condition() else { fputs("FAIL: \(message)\n", stderr); exit(1) }
+}
+
+if CommandLine.arguments.contains("--self-test-hover") {
+    var intent = HoverIntent()
+    var failed = false
+    func check(_ pass: Bool, _ label: String) { if !pass { fputs("FAIL: \(label)\n", stderr); failed = true } }
+    check(!intent.settled(CGPoint(x: 20, y: 100), at: 0, delay: 0.04, slop: 8), "entry waits")
+    check(!intent.settled(CGPoint(x: 60, y: 100), at: 0.05, delay: 0.04, slop: 8), "fast crossing resets dwell")
+    check(intent.settled(CGPoint(x: 62, y: 102), at: 0.10, delay: 0.04, slop: 8), "settled jitter reveals")
+    intent.reset()
+    check(!intent.settled(CGPoint(x: 62, y: 102), at: 1, delay: 0.04, slop: 8), "leaving resets dwell")
+    if failed { exit(1) }
+    print("PASS: viewer hover intent: entry, fast pass, settled jitter and leave")
+} else if CommandLine.arguments.contains("--self-test-display") {
+    setbuf(stdout, nil)
+    let before = Set(NSScreen.screens.map { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as! NSNumber).uint32Value })
+    autoreleasepool {
+        let display = SidebarVirtualDisplay(width: 1440, height: 900)
+        require(display != nil, "virtual display creation failed")
+        require(CGDisplayIsOnline(display!.displayID) != 0, "virtual display is offline")
+        print("PASS: temporary display online, 1440×900")
+        let id = display!.displayID
+        require(display!.resize(toWidth: 1000, height: 700), "mode resize failed")
+        for _ in 0..<60 {
+            if CGDisplayBounds(display!.displayID).size == CGSize(width: 1000, height: 700), CGDisplayIsActive(id) != 0 { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.033))
+        }
+        require(display!.displayID == id, "mode resize changed display identity")
+        require(CGDisplayBounds(id).size == CGSize(width: 1000, height: 700), "logical viewport did not resize")
+        print("PASS: same active display resizes to 1000×700 logical points")
+        let virtualScreen = NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id }
+        print("Reported backing scale:", virtualScreen?.backingScaleFactor ?? 0)
+
+    }
+    Thread.sleep(forTimeInterval: 1)
+    var ids = [CGDirectDisplayID](repeating: 0, count: 32); var count: UInt32 = 0
+    CGGetActiveDisplayList(32, &ids, &count)
+    require(Set(ids.prefix(Int(count))) == before, "display cleanup failed")
+    print("PASS: original display set restored")
+} else if CommandLine.arguments.contains("--self-test-mapping") {
+    MainActor.assumeIsolated {
+        let view = SafariView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        view.displayBounds = CGRect(x: 3000, y: 0, width: 1440, height: 900)
+        let rect = view.imageRect
+        require(rect == CGRect(x: 0, y: 25, width: 1200, height: 750))
+        require(view.mapped(rect.origin) == CGPoint(x: 3000, y: 0))
+        require(view.mapped(CGPoint(x: 600, y: 400)) == CGPoint(x: 3720, y: 450))
+        require(view.mapped(CGPoint(x: rect.maxX, y: rect.maxY)) == CGPoint(x: 4440, y: 900))
+        print("PASS: letterboxing, display offset, corners and centre map correctly")
+    }
+} else {
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        let delegate = App()
+        app.setActivationPolicy(.regular); app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}

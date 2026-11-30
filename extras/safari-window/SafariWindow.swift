@@ -20,7 +20,11 @@ func activeDisplays() -> [CGDirectDisplayID: CGRect] {
 // No launch job, security preference, or persistent display profile is installed.
 func axValue(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     var value: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+    let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+    guard error == .success else {
+        if error != .noValue && error != .attributeUnsupported { diagnostic("AX read \(name) error=\(error.rawValue)") }
+        return nil
+    }
     return value
 }
 func axSet(_ element: AXUIElement, _ name: String, _ value: CFTypeRef) throws {
@@ -110,10 +114,10 @@ final class SafariView: NSView {
     }
     override func mouseUp(with e: NSEvent) { postMouse(e, .leftMouseUp, .left); buttons.remove(CGMouseButton.left.rawValue) }
     override func mouseDragged(with e: NSEvent) { postMouse(e, .leftMouseDragged, .left) }
-    override func rightMouseDown(with e: NSEvent) { buttons.insert(CGMouseButton.right.rawValue); postMouse(e, .rightMouseDown, .right) }
+    override func rightMouseDown(with e: NSEvent) { guard inputEnabled, imageRect.contains(convert(e.locationInWindow, from: nil)) else { return }; buttons.insert(CGMouseButton.right.rawValue); postMouse(e, .rightMouseDown, .right) }
     override func rightMouseUp(with e: NSEvent) { postMouse(e, .rightMouseUp, .right); buttons.remove(CGMouseButton.right.rawValue) }
     override func rightMouseDragged(with e: NSEvent) { postMouse(e, .rightMouseDragged, .right) }
-    override func otherMouseDown(with e: NSEvent) { buttons.insert(CGMouseButton.center.rawValue); postMouse(e, .otherMouseDown, .center) }
+    override func otherMouseDown(with e: NSEvent) { guard inputEnabled, imageRect.contains(convert(e.locationInWindow, from: nil)) else { return }; buttons.insert(CGMouseButton.center.rawValue); postMouse(e, .otherMouseDown, .center) }
     override func otherMouseUp(with e: NSEvent) { postMouse(e, .otherMouseUp, .center); buttons.remove(CGMouseButton.center.rawValue) }
     override func otherMouseDragged(with e: NSEvent) { postMouse(e, .otherMouseDragged, .center) }
     override func scrollWheel(with e: NSEvent) {
@@ -178,6 +182,12 @@ final class SafariView: NSView {
     var terminationReady = false
     var active = false
     var heartbeat: Timer?
+    var hoverTimer: Timer?
+    var hover: SafariHover?
+    var lastHitCheck: TimeInterval = 0
+    var viewerHit = false
+    var lastFailure: String?
+    var verifiedSession = false
     let frameQueue = DispatchQueue(label: "safari-window.frames", qos: .userInteractive)
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -222,6 +232,7 @@ final class SafariView: NSView {
             source.setEventHandler { NSApp.terminate(nil) }
             source.resume(); signalSources.append(source)
         }
+        diagnostic("viewer window ready id=\(window.windowNumber) visible=\(window.isVisible)")
     }
     func updatePermissionControls() {
         guard screenPermission != nil else { return }
@@ -283,9 +294,33 @@ final class SafariView: NSView {
         guard let safari = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").first else { throw Failure.message("Open Safari with a normal window first.") }
         let app = AXUIElementCreateApplication(safari.processIdentifier)
         AXUIElementSetMessagingTimeout(app, 2)
-        let windows = axValue(app, "AXWindows") as? [AXUIElement] ?? []
-        guard let target = windows.first(where: { (sizeOf($0)?.width ?? 0) >= 500 && (sizeOf($0)?.height ?? 0) >= 300 }),
-              let pos = pointOf(target), let size = sizeOf(target) else { throw Failure.message("No normal Safari browser window found.") }
+        safari.unhide()
+        NSApp.yieldActivation(to: safari)
+        let activated = safari.activate(from: .current, options: [.activateAllWindows])
+        diagnostic("Safari activation request=\(activated)")
+        var candidateWindow: AXUIElement?
+        for attempt in 0..<5 {
+            var windows = axValue(app, "AXWindows") as? [AXUIElement] ?? []
+            for name in ["AXFocusedWindow", "AXMainWindow"] {
+                if let value = axValue(app, name), CFGetTypeID(value) == AXUIElementGetTypeID() {
+                    windows.append(value as! AXUIElement)
+                }
+            }
+            for w in windows {
+                let role = axValue(w, "AXRole") as? String ?? "nil"
+                let size = sizeOf(w)
+                diagnostic("Safari candidate role=\(role) size=\(String(describing: size))")
+                if role == "AXWindow", let size, size.width >= 500, size.height >= 300, pointOf(w) != nil {
+                    candidateWindow = w; break
+                }
+            }
+            if candidateWindow != nil { break }
+            diagnostic("Safari window discovery attempt=\(attempt + 1) unavailable")
+            try await Task.sleep(nanoseconds: 200_000_000)
+        }
+        guard let target = candidateWindow, let pos = pointOf(target), let size = sizeOf(target) else {
+            throw Failure.message("Safari is not exposing its browser window to Accessibility. Bring its normal window forward and retry Start.")
+        }
         guard (axValue(target, "AXFullScreen") as? Bool) != true else { throw Failure.message("Exit Safari full screen before starting; the wrapper restores a normal window.") }
         safariApp = app; safariWindow = target; savedPosition = pos; savedSize = size
         diagnostic("starting; original Safari frame=\(pos) \(size)")
@@ -388,10 +423,28 @@ final class SafariView: NSView {
         active = true; canvas.inputEnabled = true; stopButton.isEnabled = true
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); window.makeFirstResponder(canvas)
         status.stringValue = "Safari is full screen on the temporary display. Test clicks, scrolling and typing. ⌘. restores Safari. Input forwarding is experimental."
+        let hover = SafariHover(window: target, app: app, bounds: bounds)
+        self.hover = hover
+        hover.onToolbar = { [weak self] visible in self?.setToolbarVisible(visible) }
+        hover.onFailure = { [weak self] message in self?.lastFailure = message; self?.stop() }
+        try hover.setLayout("Compact")
+        hoverTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 120, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hoverTick() }
+        }
+        if CommandLine.arguments.contains("--verify-session"), !verifiedSession {
+            try await hover.verify(); verifiedSession = true
+        }
         heartbeat = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, NSRunningApplication(processIdentifier: self.canvas.targetPID) == nil else { return }
-                self.stop()
+                guard let self else { return }
+                if NSRunningApplication(processIdentifier: self.canvas.targetPID) == nil { self.stop(); return }
+                if let target = self.safariWindow {
+                    var role: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(target, kAXRoleAttribute as CFString, &role) == .invalidUIElement {
+                        self.lastFailure = "Safari's browser window closed. The viewer has been restored."
+                        self.stop()
+                    }
+                }
             }
         }
     }
@@ -408,6 +461,33 @@ final class SafariView: NSView {
         return nil
     }
 
+    func setToolbarVisible(_ visible: Bool) {
+        guard let item = toolbarMenuItem() else { return }
+        let checked = !(axValue(item, "AXMenuItemMarkChar") as? String ?? "").isEmpty
+        if checked != visible { AXUIElementPerformAction(item, kAXPressAction as CFString) }
+        diagnostic("viewer toolbar \(visible ? "shown" : "hidden")")
+    }
+    func hoverTick() {
+        guard active, let hover, window.isVisible, !window.isMiniaturized else { return }
+        let mouse = NSEvent.mouseLocation
+        let local = canvas.convert(window.convertPoint(fromScreen: mouse), from: nil)
+        guard window.frame.contains(mouse), canvas.imageRect.contains(local) else { hover.tick(nil); return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastHitCheck > 0.04 {
+            lastHitCheck = now; viewerHit = false
+            if let pointer = CGEvent(source: nil)?.location,
+               let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+                for w in list where (w[kCGWindowLayer as String] as? Int) == 0 && (w[kCGWindowAlpha as String] as? Double ?? 1) > 0 {
+                    guard let info = w[kCGWindowBounds as String] as? [String: CGFloat],
+                          let x = info["X"], let y = info["Y"], let width = info["Width"], let height = info["Height"],
+                          CGRect(x: x, y: y, width: width, height: height).contains(pointer) else { continue }
+                    viewerHit = (w[kCGWindowNumber as String] as? Int) == window.windowNumber
+                    break
+                }
+            }
+        }
+        hover.tick(viewerHit ? canvas.mapped(local) : nil)
+    }
     func viewportSize(_ size: CGSize) -> CGSize {
         CGSize(width: min(4096, max(640, size.width.rounded())), height: min(4096, max(480, size.height.rounded())))
     }
@@ -440,6 +520,7 @@ final class SafariView: NSView {
             do {
                 try await Task.sleep(nanoseconds: 50_000_000)
                 guard active, let stream else { return }
+                hover?.testing = true
                 let bounds = try await resizeDisplay(to: canvas.bounds.size)
                 let configuration = SCStreamConfiguration()
                 configuration.width = Int(bounds.width * 2); configuration.height = Int(bounds.height * 2)
@@ -448,11 +529,13 @@ final class SafariView: NSView {
                 try await stream.updateConfiguration(configuration)
                 try Task.checkCancellation()
                 canvas.displayBounds = bounds
+                hover?.bounds = bounds; hover?.testing = false
                 // If the user kept resizing while macOS applied the mode, pick up the latest dimensions.
                 DispatchQueue.main.async { [weak self] in self?.windowDidResize(notification) }
             } catch is CancellationError {
             } catch {
                 diagnostic("resize error: \(error.localizedDescription)")
+                lastFailure = error.localizedDescription
                 resizeTask = nil
                 stop()
             }
@@ -463,13 +546,16 @@ final class SafariView: NSView {
         busy = true
         Task { @MainActor in
             await restore()
-            status.stringValue = "Safari restored. The temporary display has been removed."
+            status.stringValue = lastFailure ?? "Safari restored. The temporary display has been removed."
+            lastFailure = nil
             busy = false; startButton.isEnabled = true
         }
     }
     func restore() async {
         active = false
         resizeTask?.cancel(); resizeTask = nil
+        hoverTimer?.invalidate(); hoverTimer = nil
+        hover?.stop(); hover = nil
         heartbeat?.invalidate(); heartbeat = nil
         canvas.releaseButtons(); canvas.inputEnabled = false
         frames.onFrame = nil
@@ -496,7 +582,7 @@ final class SafariView: NSView {
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.active else { return }
-            self.stop(); self.status.stringValue = "Capture stopped: \(error.localizedDescription)"
+            self.lastFailure = "Capture stopped: \(error.localizedDescription)"; self.stop()
         }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
@@ -516,49 +602,4 @@ final class SafariView: NSView {
     }
 
     func applicationDidResignActive(_ notification: Notification) { canvas.releaseButtons() }
-}
-
-if CommandLine.arguments.contains("--self-test-display") {
-    setbuf(stdout, nil)
-    let before = Set(NSScreen.screens.map { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as! NSNumber).uint32Value })
-    autoreleasepool {
-        let display = SidebarVirtualDisplay(width: 1440, height: 900)
-        precondition(display != nil, "virtual display creation failed")
-        precondition(CGDisplayIsOnline(display!.displayID) != 0, "virtual display is offline")
-        print("PASS: temporary display online, 1440×900")
-        let id = display!.displayID
-        precondition(display!.resize(toWidth: 1000, height: 700), "mode resize failed")
-        for _ in 0..<60 {
-            if CGDisplayBounds(display!.displayID).size == CGSize(width: 1000, height: 700), CGDisplayIsActive(id) != 0 { break }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.033))
-        }
-        precondition(display!.displayID == id, "mode resize changed display identity")
-        precondition(CGDisplayBounds(id).size == CGSize(width: 1000, height: 700), "logical viewport did not resize")
-        print("PASS: same active display resizes to 1000×700 logical points")
-        let virtualScreen = NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id }
-        print("Reported backing scale:", virtualScreen?.backingScaleFactor ?? 0)
-
-    }
-    Thread.sleep(forTimeInterval: 1)
-    var ids = [CGDirectDisplayID](repeating: 0, count: 32); var count: UInt32 = 0
-    CGGetActiveDisplayList(32, &ids, &count)
-    precondition(Set(ids.prefix(Int(count))) == before, "display cleanup failed")
-    print("PASS: original display set restored")
-} else if CommandLine.arguments.contains("--self-test-mapping") {
-    MainActor.assumeIsolated {
-        let view = SafariView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
-        view.displayBounds = CGRect(x: 3000, y: 0, width: 1440, height: 900)
-        let rect = view.imageRect
-        precondition(rect == CGRect(x: 0, y: 25, width: 1200, height: 750))
-        precondition(view.mapped(rect.origin) == CGPoint(x: 3000, y: 0))
-        precondition(view.mapped(CGPoint(x: 600, y: 400)) == CGPoint(x: 3720, y: 450))
-        precondition(view.mapped(CGPoint(x: rect.maxX, y: rect.maxY)) == CGPoint(x: 4440, y: 900))
-        print("PASS: letterboxing, display offset, corners and centre map correctly")
-    }
-} else {
-    MainActor.assumeIsolated {
-        let app = NSApplication.shared
-        let delegate = App()
-        app.setActivationPolicy(.regular); app.delegate = delegate; app.run()
-    }
 }

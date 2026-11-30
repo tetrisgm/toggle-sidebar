@@ -36,8 +36,13 @@ build, not a notarized release.
    Each permission button disappears after access is recognised, including when returning from Settings.
 3. If macOS requires a relaunch, quit and reopen Safari Window. Click **Start Safari Window**.
 4. The viewer becomes borderless. Test clicking, typing, scrolling, and moving toward the top edge.
-5. **Command–Option–drag** moves the viewer. Resize using its edges; Safari’s logical viewport follows the viewer so pages reflow at normal size.
-6. **Command–period** restores Safari and the setup controls. **Command–Q** restores Safari and quits.
+5. The viewer includes native hover controls: the left edge reveals expanded Vertical tabs; moving right or leaving
+   returns to Compact. It reads Safari’s reveal zone, delay and movement tolerance from `~/.config/edge-sidebar.json`
+   (current defaults: 75 px, 40 ms and 8 px). The leftmost 160 px of a tab row switches tabs using direct Apple Events.
+   The top 8 px requests Safari’s toolbar; moving more than 100 px down or leaving hides it.
+   These new hover controls still await the real-Safari integration check described below.
+6. **Command–Option–drag** moves the viewer. Resize using its edges; Safari’s logical viewport follows the viewer so pages reflow at normal size.
+7. **Command–period** restores Safari and the setup controls. **Command–Q** restores Safari and quits.
 
 The first normal-size Safari window in Accessibility window order is selected. Its original position
 and size are remembered in memory. If “Always Show Toolbar in Full Screen” was checked, the app
@@ -72,8 +77,8 @@ this prototype as a verified replacement for normal Safari browsing.
   After Safari enters full screen, the display switches to the viewer’s logical dimensions. It follows
   live resizing with coalesced updates and uses 2× backing resolution for Retina text. Sizes are limited
   to 640–4096 points wide and 480–4096 points high.
-- The existing edge-sidebar helper sees the viewer as a different app. Its hover tab reveal and
-  scrubbing are not yet integrated into this viewer.
+- The viewer has its own native hover controller because the desktop helper cannot track the hidden
+  display through the viewer. Real-Safari verification of that controller is still pending.
 - Command–Q and Command–period belong to the wrapper. Native trackpad pinch/swipe gestures, IME
   composition, cross-app drag and drop, and protected video capture are not implemented or verified.
 - Force-killing the app removes the display but cannot run its explicit Safari restoration steps.
@@ -84,6 +89,7 @@ this prototype as a verified replacement for normal Safari browsing.
 Use the executable inside a built app:
 
 ```sh
+"/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-hover
 "/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-mapping
 "/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-display
 ```
@@ -93,3 +99,13 @@ Run it only when no other display configuration is changing.
 
 The private API declarations were checked against
 [Chromium's virtual display tests](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/display/mac/test/virtual_display_util_mac.mm).
+
+For a bounded native integration check, open the app with `--verify-session`, then press Start in its foreground window:
+
+```sh
+open "/Applications/Safari Window.app" --args --verify-session
+```
+
+After capture starts, the check expands the tab column, selects a different tab, restores the original selection,
+and checks that Compact removes the column. Results go to the diagnostic log. It does not prove physical pointer
+or gesture behavior. A failed developer check exits with an error rather than deliberately opening a crash report.
