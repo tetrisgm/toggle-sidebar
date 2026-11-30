@@ -1002,6 +1002,7 @@ final class SafariView: NSView {
            let position = pointOf(group), let size = sizeOf(group), size.height > 0 {
             canvas.menuHeight = max(0, position.y - canvas.displayBounds.minY)
             canvas.chromeBottom = max(0, position.y + size.height - canvas.displayBounds.minY)
+            if chromeAllowance == 0 { chromeAllowance = canvas.chromeBottom }
         } else if canvas.showsToolbar {
             try? axSet(target, "AXMain", kCFBooleanTrue)
             setToolbarVisible(true)
@@ -1118,25 +1119,30 @@ final class SafariView: NSView {
         }
         throw Failure.message("The virtual display did not adopt the viewer's resolution.")
     }
+    // A toolbar reveal can move Safari's chrome and temporarily change the canvas
+    // constraints. Neither changes the user's chosen window size.
+    private var chromeAllowance: CGFloat = 0
     private var captureSize: CGSize {
-        CGSize(width: canvas.bounds.width, height: canvas.bounds.height + canvas.chromeBottom)
+        CGSize(width: window.frame.width, height: window.frame.height + chromeAllowance)
     }
+    func windowDidEndLiveResize(_ notification: Notification) { scheduleViewportResize() }
     func windowDidResize(_ notification: Notification) { scheduleViewportResize() }
     private func scheduleViewportResize() {
-        guard active, !busy, resizeTask == nil, viewportSize(captureSize) != canvas.displayBounds.size else { return }
+        guard active, !busy, !window.inLiveResize, resizeTask == nil, viewportSize(captureSize) != canvas.displayBounds.size else { return }
         resizeTask = Task { @MainActor [self] in
             defer { resizeTask = nil }
             do {
                 try await Task.sleep(nanoseconds: 50_000_000)
-                guard active else { return }
-                hover?.testing = true
-                let bounds = try await resizeDisplay(to: captureSize)
+                let requested = viewportSize(captureSize)
+                guard active, !window.inLiveResize, requested != canvas.displayBounds.size else { return }
+                let bounds = try await resizeDisplay(to: requested)
                 let configuration = captureConfiguration(bounds)
                 if let stream { try await stream.updateConfiguration(configuration) }
                 else { try startDisplayCapture(bounds) }
                 try Task.checkCancellation()
                 canvas.displayBounds = bounds
-                hover?.bounds = bounds; hover?.testing = false
+                hover?.bounds = bounds
+                refreshToolbarCrop()
                 // If the user kept resizing while macOS applied the mode, pick up the latest dimensions.
                 DispatchQueue.main.async { [weak self] in self?.scheduleViewportResize() }
             } catch is CancellationError {
@@ -1184,6 +1190,7 @@ final class SafariView: NSView {
         safariWindow = nil; safariApp = nil
         display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.layer?.contents = nil
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
+        chromeAllowance = 0
         canvas.chromeBottom = 0; canvas.menuHeight = 0; canvas.showsToolbar = false; canvas.updateCrop()
         canvasBottom.constant = 0
         window.styleMask = [.nonactivatingPanel, .titled, .closable, .miniaturizable]
