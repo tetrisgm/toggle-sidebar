@@ -128,7 +128,7 @@ final class SafariView: NSView {
     var pinnedWindow: AXUIElement?
     func refreshInputWindow() {
         var id: CGWindowID = 0
-        targetWindowID = pinnedWindow.flatMap { _AXUIElementGetWindow($0, &id) == .success && id != 0 ? id : nil }
+        if let pinnedWindow, _AXUIElementGetWindow(pinnedWindow, &id) == .success, id != 0 { targetWindowID = id }
     }
     func postPointerEvent(_ event: CGEvent, at point: CGPoint) {
         guard targetWindowID != nil else { return }
@@ -201,56 +201,62 @@ final class SafariView: NSView {
         }
     }
     override func mouseMoved(with e: NSEvent) { postMouse(e, .mouseMoved, .left) }
-    private var pendingPress: (element: AXUIElement, down: NSEvent)?
+    private var pendingDown: NSEvent?
+    private var pendingPoint = CGPoint.zero
+
+    // AX hit-testing can time out while WebKit exposes a newly selected page.
+    // Retry only the read. Repeating a press could activate the control twice.
     private func clickableElement(at point: CGPoint) -> AXUIElement? {
         let app = AXUIElementCreateApplication(targetPID)
-        AXUIElementSetMessagingTimeout(app, 0.1)
+        AXUIElementSetMessagingTimeout(app, 0.35)
         var element: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &element) == .success else { return nil }
-        for _ in 0..<4 {
-            guard let current = element else { break }
-            let role = axValue(current, "AXRole") as? String
-            if role == "AXLink" || role == "AXButton" {
-                var actions: CFArray?
-                if AXUIElementCopyActionNames(current, &actions) == .success,
-                   (actions as? [String])?.contains(kAXPressAction as String) == true { return current }
-            }
-            guard role != "AXWebArea", let parent = axValue(current, "AXParent") else { break }
+        var result = AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &element)
+        if result == .cannotComplete {
+            result = AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &element)
+        }
+        guard result == .success else { return nil }
+        while let current = element {
+            guard let role = axValue(current, "AXRole") as? String,
+                  !["AXWebArea", "AXWindow", "AXApplication", "AXTextField", "AXTextArea"].contains(role) else { break }
+            var actions: CFArray?
+            if AXUIElementCopyActionNames(current, &actions) == .success,
+               (actions as? [String])?.contains(kAXPressAction as String) == true { return current }
+            guard let parent = axValue(current, "AXParent"), !CFEqual(current, parent) else { break }
             element = (parent as! AXUIElement)
         }
         return nil
     }
     override func mouseDown(with e: NSEvent) {
         if e.modifierFlags.contains([.command, .option]) { window?.performDrag(with: e); return }
-        guard inputEnabled, imageRect.contains(convert(e.locationInWindow, from: nil)) else { return }
+        let local = convert(e.locationInWindow, from: nil)
+        guard inputEnabled, imageRect.contains(local) else { return }
         window?.makeFirstResponder(self)
         buttons.insert(CGMouseButton.left.rawValue)
-        let local = convert(e.locationInWindow, from: nil)
-        if e.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty,
-           let element = clickableElement(at: mapped(local)) {
-            pendingPress = (element, e)
-            return
+        if e.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty {
+            pendingDown = e
+            pendingPoint = mapped(local)
+        } else {
+            postMouse(e, .leftMouseDown, .left)
         }
-        postMouse(e, .leftMouseDown, .left)
     }
     override func mouseUp(with e: NSEvent) {
         defer { buttons.remove(CGMouseButton.left.rawValue) }
-        if let press = pendingPress {
-            pendingPress = nil
-            let result = AXUIElementPerformAction(press.element, kAXPressAction as CFString)
-            // A timeout may follow a successful action. Never replay that click.
-            if result == .success || result == .cannotComplete { return }
-            postMouse(press.down, .leftMouseDown, .left)
+        if let down = pendingDown {
+            pendingDown = nil
+            if let element = clickableElement(at: pendingPoint) {
+                let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
+                if result == .success || result == .cannotComplete { return }
+            }
+            postMouse(down, .leftMouseDown, .left)
         }
         postMouse(e, .leftMouseUp, .left)
     }
     override func mouseDragged(with e: NSEvent) {
-        if let press = pendingPress {
-            let delta = NSPoint(x: e.locationInWindow.x - press.down.locationInWindow.x,
-                                y: e.locationInWindow.y - press.down.locationInWindow.y)
-            if hypot(delta.x, delta.y) < 3 { return }
-            pendingPress = nil
-            postMouse(press.down, .leftMouseDown, .left)
+        if let down = pendingDown {
+            if hypot(e.locationInWindow.x - down.locationInWindow.x,
+                     e.locationInWindow.y - down.locationInWindow.y) < 3 { return }
+            pendingDown = nil
+            postMouse(down, .leftMouseDown, .left)
         }
         postMouse(e, .leftMouseDragged, .left)
     }
@@ -287,7 +293,7 @@ final class SafariView: NSView {
         forwardKey(e); return true
     }
     func releaseButtons() {
-        if pendingPress != nil { buttons.remove(CGMouseButton.left.rawValue); pendingPress = nil }
+        if pendingDown != nil { buttons.remove(CGMouseButton.left.rawValue); pendingDown = nil }
         guard targetPID != 0 else { return }
         for raw in buttons {
             let button = CGMouseButton(rawValue: raw) ?? .left
@@ -790,6 +796,7 @@ final class SafariView: NSView {
         guard let source = content.displays.first(where: { $0.displayID == virtual.displayID }) else { throw Failure.message("The temporary display is missing from screen capture.") }
         // Target the captured Safari window as well as its process. The real
         // pointer is over the viewer, so WindowServer hit testing sees another window.
+        canvas.targetWindowID = nil
         canvas.pinnedWindow = target
         canvas.refreshInputWindow()
         guard canvas.targetWindowID != nil else {
