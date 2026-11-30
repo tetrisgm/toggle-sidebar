@@ -138,7 +138,10 @@ final class SafariView: NSView {
     override func scrollWheel(with e: NSEvent) {
         guard inputEnabled else { return }
         // Preserve precise scrolling, momentum and phase from the original event.
-        guard let cg = e.cgEvent?.copy() else { return }
+        let cg = e.cgEvent?.copy() ?? CGEvent(
+            scrollWheelEvent2Source: nil, units: e.hasPreciseScrollingDeltas ? .pixel : .line,
+            wheelCount: 2, wheel1: Int32(e.scrollingDeltaY.rounded()), wheel2: Int32(e.scrollingDeltaX.rounded()), wheel3: 0)
+        guard let cg else { return }
         let local = convert(e.locationInWindow, from: nil)
         guard imageRect.contains(local) else { return }
         postPointerEvent(cg, at: mapped(local))
@@ -607,13 +610,30 @@ final class SafariView: NSView {
         guard let source = content.displays.first(where: { $0.displayID == virtual.displayID }) else { throw Failure.message("The temporary display is missing from screen capture.") }
         // Target the captured Safari window as well as its process. The real
         // pointer is over the viewer, so WindowServer hit testing sees another window.
-        canvas.targetWindowID = content.windows.first {
-            $0.owningApplication?.processID == safari.processIdentifier &&
-            $0.windowLayer == 0 &&
-            abs($0.frame.width - bounds.width) < 4 &&
-            abs($0.frame.height - bounds.height) < 4 &&
-            bounds.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY))
-        }?.windowID
+        let safariWindows = content.windows.filter {
+            $0.owningApplication?.processID == safari.processIdentifier && $0.windowLayer == 0
+        }
+        func overlap(_ frame: CGRect) -> CGFloat {
+            let visible = frame.intersection(bounds)
+            return visible.isNull ? 0 : visible.width * visible.height
+        }
+        canvas.targetWindowID = safariWindows
+            .filter { overlap($0.frame) > bounds.width * bounds.height / 2 }
+            .max { overlap($0.frame) < overlap($1.frame) }?.windowID
+        if canvas.targetWindowID == nil,
+           let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] {
+            let candidates = windows.compactMap { info -> (CGWindowID, CGFloat)? in
+                guard (info[kCGWindowOwnerPID as String] as? Int32) == safari.processIdentifier,
+                      (info[kCGWindowLayer as String] as? Int) == 0,
+                      let id = info[kCGWindowNumber as String] as? CGWindowID,
+                      let raw = info[kCGWindowBounds as String] as? NSDictionary,
+                      let frame = CGRect(dictionaryRepresentation: raw) else { return nil }
+                let area = overlap(frame)
+                return area > bounds.width * bounds.height / 2 ? (id, area) : nil
+            }
+            canvas.targetWindowID = candidates.max { $0.1 < $1.1 }?.0
+        }
+        diagnostic("capture Safari window candidates=\(safariWindows.count)")
         canvas.loggedInputRoutes.removeAll()
         diagnostic("capture input destination=\(canvas.targetWindowID ?? 0)")
         let configuration = SCStreamConfiguration()
