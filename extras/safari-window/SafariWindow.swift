@@ -503,14 +503,32 @@ final class SafariView: NSView {
         safari.activate()
         AXUIElementPerformAction(target, kAXRaiseAction as CFString)
         try axSet(target, "AXFullScreen", kCFBooleanTrue)
-        var ready = false
-        for _ in 0..<80 {
-            if (axValue(target, "AXFullScreen") as? Bool) == true, let p = pointOf(target), let z = sizeOf(target),
-               bounds.contains(CGPoint(x: p.x + z.width / 2, y: p.y + z.height / 2)), abs(z.width - bounds.width) < 4 { ready = true; break }
-            try await Task.sleep(nanoseconds: 50_000_000)
+        func waitForFullScreen() async throws -> Bool {
+            for _ in 0..<80 {
+                if (axValue(target, "AXFullScreen") as? Bool) == true,
+                   let position = pointOf(target), let size = sizeOf(target),
+                   bounds.contains(CGPoint(x: position.x + size.width / 2, y: position.y + size.height / 2)),
+                   abs(size.width - bounds.width) < 4 {
+                    return true
+                }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            return false
+        }
+        var ready = try await waitForFullScreen()
+        // Safari can accept the AX setter without starting the transition. Use its
+        // full-screen button only if the same window is still entirely on our display.
+        if !ready, (axValue(target, "AXFullScreen") as? Bool) == false,
+           let position = pointOf(target), let size = sizeOf(target),
+           bounds.contains(CGRect(origin: position, size: size)),
+           let button = axValue(target, "AXFullScreenButton"),
+           CFGetTypeID(button as CFTypeRef) == AXUIElementGetTypeID() {
+            let result = AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
+            diagnostic("fullscreen button fallback result=\(result.rawValue)")
+            if result == .success { ready = try await waitForFullScreen() }
         }
         diagnostic("fullscreen verified=\(ready) actual=\(String(describing: pointOf(target))) \(String(describing: sizeOf(target)))")
-        guard ready else { throw Failure.message("Safari entered full screen on the wrong display or did not finish; restoring it.") }
+        guard ready else { throw Failure.message("Safari couldn’t switch to full screen. Its window has been restored. Try again with a regular Safari window open.") }
         if let item = toolbarMenuItem(), let mark = axValue(item, "AXMenuItemMarkChar") as? String, !mark.isEmpty {
             if AXUIElementPerformAction(item, kAXPressAction as CFString) == .success { toolbarChanged = true }
         }
