@@ -96,7 +96,7 @@ by an agent in one evening, so it is written for one.
 For the curious. You don't need any of this to use it.
 
 - `edge-sidebar/edge-sidebar.swift` checks the pointer about 25 times a second. When it rests for 0.06 s in the
-  left 28 px of a listed app's window (Safari: 75 px, 0.04 s hover delay), it fires that app's "show" trigger.
+  left 28 px of a listed app's window (Safari: 75 px, 0.2 s hover delay), it fires that app's "show" trigger.
   When the pointer is more than 340 px from the window's left side, or leaves the window, it fires "hide".
   Safari hides without an added delay; other apps retain the 0.3 s grace period.
   Defaults are constants at the top of the file; per-app delays are configurable.
@@ -132,14 +132,14 @@ Edit `~/.config/edge-sidebar.json`. It is read live; no restart.
 {
   "com.apple.finder": "sidebar_opt_cmd_s",
   "com.apple.Safari": { "show": "safari_tabcol_expand", "hide": "safari_tabcol_collapse",
-                        "activate": false, "collapseNew": true, "zone": 75, "hoverDelay": 0.04, "hideDelay": 0 }
+                        "activate": false, "collapseNew": true, "zone": 75, "hoverDelay": 0.2, "hideDelay": 0 }
 }
 ```
 
 - A plain name is one named trigger used for both directions (a toggle).
 - An object gives separate `show` and `hide` triggers. Optional: `activate` (false if the trigger does not need
   the app in front), `collapseNew` (run `hide` for windows that appear), `zone` (hover width in px),
-  `hoverDelay` / `hideDelay` (seconds; defaults 0.06 / 0.3, Safari uses 0.04 / 0).
+  `hoverDelay` / `hideDelay` (seconds; defaults 0.06 / 0.3, Safari uses 0.2 / 0).
 - Find an app's bundle identifier with `osascript -e 'id of app "Name"'`.
 
 Named triggers that ship in `triggers.json`:
