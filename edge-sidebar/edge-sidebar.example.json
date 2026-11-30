@@ -4,9 +4,9 @@
   "hide": "safari_tabcol_collapse",
   "activate": false,
   "collapseNew": true,
-  "zone": 100,
+  "zone": 75,
   "scrubTabs": true,
-  "hoverDelay": 0,
+  "hoverDelay": 0.02,
   "hideDelay": 0
  },
  "com.apple.finder": "sidebar_opt_cmd_s",
