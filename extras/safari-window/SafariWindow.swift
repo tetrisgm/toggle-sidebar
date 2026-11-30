@@ -986,7 +986,7 @@ final class SafariView: NSView {
         }
         if NSEvent.pressedMouseButtons == 0 {
             let distance = window.frame.maxY - mouse.y
-            let threshold: CGFloat = window.styleMask.contains(.titled) ? canvasBottom.constant + 64 : 6
+            let threshold: CGFloat = window.styleMask.contains(.titled) ? canvasBottom.constant + 110 : 52
             let nearTop = viewerHit && distance <= threshold
             setViewerTitleBarVisible(nearTop)
             let local = canvas.convert(window.convertPoint(fromScreen: mouse), from: nil)

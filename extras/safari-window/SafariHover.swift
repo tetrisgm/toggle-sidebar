@@ -174,7 +174,9 @@ struct HoverIntent {
     }
     private func setToolbar(_ visible: Bool) {
         guard visible != toolbar else { return }
-        toolbar = visible; onToolbar?(visible)
+        toolbar = visible
+        if !revealed { try? setLayout(visible ? "Separate" : "Compact") }
+        onToolbar?(visible)
     }
     func request(_ visible: Bool) {
         guard !stopped else { return }
@@ -190,7 +192,7 @@ struct HoverIntent {
                     if !show, let (_, splitter) = tabParts(), let width = axValue(splitter, "AXValue") as? Double, width > 80 {
                         try? String(Int(width)).write(to: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/safari-tabcol-width"), atomically: true, encoding: .utf8)
                     }
-                    try setLayout(show ? "Vertical" : "Compact")
+                    try setLayout(show ? "Vertical" : (toolbar ? "Separate" : "Compact"))
                     // Safari can restore a layout-specific toolbar preference during the switch.
                     onToolbar?(toolbar)
                     if show {
