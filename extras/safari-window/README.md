@@ -11,7 +11,7 @@ Requires macOS 14 or later and the Xcode command line tools:
 
 ```sh
 extras/safari-window/build.sh
-open "/Applications/Safari Window.app"
+open "/Applications/Fullscreen Window for Safari.app"
 ```
 
 The builder refuses to overwrite an existing app. Supply a new output path for another build:
@@ -55,11 +55,11 @@ be completed for public distribution; packaging alone does not make it Gatekeepe
    The buttons request access and open the relevant System Settings pane when needed. Approve access yourself;
    the app does not grant permissions or change security settings.
    Each permission button disappears after access is recognised, including when returning from Settings.
-3. Setup continues after both approvals. If macOS requires a relaunch, quit and reopen Safari Window, then click **Start Safari Window**.
+3. Setup continues after both approvals. If macOS requires a relaunch, quit and reopen Safari Window, then click **Pin Safari in Fullscreen Window**.
 4. The viewer becomes borderless. Test clicking, typing, scrolling, and moving toward the top edge.
 5. The viewer includes native hover controls: the left edge reveals expanded Vertical tabs; moving right or leaving
    returns to Compact. It reads Safari’s reveal zone, delay and movement tolerance from `~/.config/edge-sidebar.json`
-   (current defaults: 75 px, 40 ms and 8 px). The leftmost 160 px of a tab row switches tabs using direct Apple Events.
+   (current defaults: 75 px, 40 ms and 8 px). The leftmost 160 px of a tab row switches tabs using Accessibility.
    The top 8 px requests Safari’s toolbar; moving more than 100 px down or leaving hides it.
    These new hover controls still await the real-Safari integration check described below.
 6. **Command–Option–drag** moves the viewer. Resize using its edges; Safari’s logical viewport follows the viewer so pages reflow at normal size.
@@ -110,10 +110,10 @@ this prototype as a verified replacement for normal Safari browsing.
 Use the executable inside a built app:
 
 ```sh
-"/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-onboarding
-"/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-hover
-"/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-mapping
-"/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-display
+"/Applications/Fullscreen Window for Safari.app/Contents/MacOS/SafariWindow" --self-test-onboarding
+"/Applications/Fullscreen Window for Safari.app/Contents/MacOS/SafariWindow" --self-test-hover
+"/Applications/Fullscreen Window for Safari.app/Contents/MacOS/SafariWindow" --self-test-mapping
+"/Applications/Fullscreen Window for Safari.app/Contents/MacOS/SafariWindow" --self-test-display
 ```
 
 The display check briefly adds a display, then verifies the original active-display IDs are restored.
@@ -125,7 +125,7 @@ The private API declarations were checked against
 For a bounded native integration check, open the app with `--verify-session`, then press Start in its foreground window:
 
 ```sh
-open "/Applications/Safari Window.app" --args --verify-session
+open "/Applications/Fullscreen Window for Safari.app" --args --verify-session
 ```
 
 After capture starts, the check expands the tab column, selects a different tab, restores the original selection,

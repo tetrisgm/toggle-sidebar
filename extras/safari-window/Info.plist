@@ -7,7 +7,7 @@
 	<key>CFBundleIdentifier</key>
 	<string>local.toggle-sidebar.safari-viewer</string>
 	<key>CFBundleName</key>
-	<string>Safari Window</string>
+	<string>Fullscreen Window for Safari</string>
 	<key>CFBundleVersion</key>
 	<string>2</string>
 	<key>CFBundleShortVersionString</key>
@@ -16,12 +16,10 @@
 	<string>14.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
-	<key>NSAppleEventsUsageDescription</key>
-	<string>Move and restore the Safari window you choose for this viewer.</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleDisplayName</key>
-	<string>Safari Window</string>
+	<string>Fullscreen Window for Safari</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>NSPrincipalClass</key>

@@ -163,6 +163,12 @@ final class SafariView: NSView {
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
 }
 
+@MainActor final class ViewerDragBar: NSVisualEffectView {
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+    }
+}
+
 @MainActor final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, SCStreamDelegate {
     var window: NSWindow!
     var controls: NSStackView!
@@ -183,9 +189,10 @@ final class SafariView: NSView {
     var resizeTask: Task<Void, Never>?
     var signalSources: [DispatchSourceSignal] = []
     let status = NSTextField(wrappingLabelWithString: "")
-    let startButton = NSButton(title: "Start Safari Window", target: nil, action: nil)
+    let startButton = NSButton(title: "Pin Safari in Fullscreen Window", target: nil, action: nil)
     let stopButton = NSButton(title: "Restore Safari", target: nil, action: nil)
     let canvas = SafariView()
+    let dragBar = ViewerDragBar()
     let frames = Frames()
     var display: SidebarVirtualDisplay?
     var stream: SCStream?
@@ -212,7 +219,7 @@ final class SafariView: NSView {
     func applicationDidFinishLaunching(_ note: Notification) {
         diagnostic("launched; screen=\(CGPreflightScreenCaptureAccess()) accessibility=\(AXIsProcessTrusted())")
         window = ViewerWindow(contentRect: NSRect(x: 0, y: 0, width: setupSize.width, height: setupSize.height), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        window.title = "Safari Window"
+        window.title = "Fullscreen Window for Safari"
         window.contentMinSize = setupSize
         window.delegate = self
         window.acceptsMouseMovedEvents = true
@@ -226,7 +233,7 @@ final class SafariView: NSView {
         let emblem = NSImageView(image: NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)!)
         emblem.symbolConfiguration = .init(pointSize: 38, weight: .regular)
         emblem.contentTintColor = .controlAccentColor
-        let heading = NSTextField(labelWithString: "Welcome to Safari Window")
+        let heading = NSTextField(labelWithString: "Fullscreen Window for Safari")
         heading.font = .systemFont(ofSize: 26, weight: .semibold)
         let explanation = NSTextField(labelWithString: "Use Safari full screen inside a window on your desktop.")
         explanation.textColor = .secondaryLabelColor
@@ -307,6 +314,28 @@ final class SafariView: NSView {
             canvas.topAnchor.constraint(equalTo: content.topAnchor),
             canvas.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
+        dragBar.material = .hudWindow
+        dragBar.blendingMode = .withinWindow
+        dragBar.state = .active
+        dragBar.wantsLayer = true
+        dragBar.layer?.cornerRadius = 12
+        dragBar.layer?.masksToBounds = true
+        dragBar.toolTip = "Drag to move this window"
+        dragBar.isHidden = true
+        dragBar.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(dragBar)
+        let grip = NSTextField(labelWithString: "Drag to move")
+        grip.font = .systemFont(ofSize: 12, weight: .medium)
+        grip.translatesAutoresizingMaskIntoConstraints = false
+        dragBar.addSubview(grip)
+        NSLayoutConstraint.activate([
+            dragBar.topAnchor.constraint(equalTo: content.topAnchor),
+            dragBar.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            dragBar.widthAnchor.constraint(equalToConstant: 220),
+            dragBar.heightAnchor.constraint(equalToConstant: 30),
+            grip.centerXAnchor.constraint(equalTo: dragBar.centerXAnchor),
+            grip.centerYAnchor.constraint(equalTo: dragBar.centerYAnchor)
+        ])
         let menu = NSMenu()
         let item = NSMenuItem(); menu.addItem(item)
         let appMenu = NSMenu(); item.submenu = appMenu
@@ -368,7 +397,7 @@ final class SafariView: NSView {
             } catch {
                 diagnostic("ScreenCaptureKit permission request: \(error.localizedDescription)")
                 NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
-                status.stringValue = "Screen Recording denied. In Settings use + to add /Applications/Safari Window.app and enable it. Relaunch if macOS asks."
+                status.stringValue = "Screen Recording denied. In Settings use + to add /Applications/Fullscreen Window for Safari.app and enable it. Relaunch if macOS asks."
             }
         }
     }
@@ -616,7 +645,11 @@ final class SafariView: NSView {
         guard active, let hover, window.isVisible, !window.isMiniaturized else { return }
         let mouse = NSEvent.mouseLocation
         let local = canvas.convert(window.convertPoint(fromScreen: mouse), from: nil)
-        guard window.frame.contains(mouse), canvas.imageRect.contains(local) else { hover.tick(nil); return }
+        guard window.frame.contains(mouse), canvas.imageRect.contains(local) else {
+            dragBar.isHidden = true
+            hover.tick(nil)
+            return
+        }
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastHitCheck > 0.04 {
             lastHitCheck = now; viewerHit = false
@@ -631,7 +664,13 @@ final class SafariView: NSView {
                 }
             }
         }
-        hover.tick(viewerHit ? canvas.mapped(local) : nil)
+        let centered = abs(local.x - canvas.bounds.midX) <= 110
+        let depth = canvas.isFlipped ? local.y - canvas.bounds.minY : canvas.bounds.maxY - local.y
+        let overDragBar = centered && depth <= (dragBar.isHidden ? 8 : 30)
+        dragBar.isHidden = !viewerHit || !overDragBar
+        if NSEvent.pressedMouseButtons == 0 {
+            hover.tick(viewerHit && dragBar.isHidden ? canvas.mapped(local) : nil)
+        }
     }
     func viewportSize(_ size: CGSize) -> CGSize {
         CGSize(width: min(4096, max(640, size.width.rounded())), height: min(4096, max(480, size.height.rounded())))
@@ -726,6 +765,7 @@ final class SafariView: NSView {
         window.setContentSize(setupSize)
         window.center()
         canvas.isHidden = true
+        dragBar.isHidden = true
         controls.isHidden = false
         updatePermissionControls()
     }

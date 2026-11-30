@@ -1,23 +1,5 @@
 import Cocoa
 
-func tabSelectionEvent(_ index: Int) -> NSAppleEventDescriptor {
-  func object(_ kind: OSType, in container: NSAppleEventDescriptor, form: OSType, key: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
-    let record = NSAppleEventDescriptor.record()
-    record.setDescriptor(NSAppleEventDescriptor(typeCode: kind), forKeyword: UInt32(keyAEDesiredClass))
-    record.setDescriptor(container, forKeyword: UInt32(keyAEContainer))
-    record.setDescriptor(NSAppleEventDescriptor(enumCode: form), forKeyword: UInt32(keyAEKeyForm))
-    record.setDescriptor(key, forKeyword: UInt32(keyAEKeyData))
-    return record.coerce(toDescriptorType: UInt32(typeObjectSpecifier))!
-  }
-  let window = object(0x6377696e, in: NSAppleEventDescriptor.null(), form: UInt32(formAbsolutePosition), key: NSAppleEventDescriptor(int32: 1))
-  let tab = object(0x62546162, in: window, form: UInt32(formAbsolutePosition), key: NSAppleEventDescriptor(int32: Int32(index))) // bTab
-  let currentTab = object(UInt32(typeProperty), in: window, form: UInt32(formPropertyID), key: NSAppleEventDescriptor(typeCode: 0x63546162)) // cTab
-  let event = NSAppleEventDescriptor(eventClass: UInt32(kAECoreSuite), eventID: UInt32(kAESetData), targetDescriptor: NSAppleEventDescriptor(bundleIdentifier: "com.apple.Safari"), returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
-  event.setParam(currentTab, forKeyword: UInt32(keyDirectObject))
-  event.setParam(tab, forKeyword: UInt32(keyAEData))
-  return event
-}
-
 struct HoverIntent {
     var anchor: CGPoint?
     var since: TimeInterval = 0
@@ -30,39 +12,9 @@ struct HoverIntent {
     }
 }
 
-// Only the newest requested tab waits behind an in-flight Safari event.
-final class ViewerTabSwitcher {
-    private let lock = NSLock()
-    private let queue = DispatchQueue(label: "safari-window.tabs", qos: .userInteractive)
-    private var pending: Int?
-    private var working = false
-    private var enabled = true
-    func select(_ index: Int) {
-        lock.lock()
-        guard enabled else { lock.unlock(); return }
-        pending = index
-        guard !working else { lock.unlock(); return }
-        working = true; lock.unlock()
-        queue.async { [self] in
-            while true {
-                lock.lock()
-                guard enabled, let index = pending else { working = false; lock.unlock(); return }
-                pending = nil; lock.unlock()
-                do {
-                    let reply = try tabSelectionEvent(index).sendEvent(options: .waitForReply, timeout: 1)
-                    let code = reply.paramDescriptor(forKeyword: UInt32(keyErrorNumber))?.int32Value ?? 0
-                    if code != 0 { diagnostic("hover tab error=\(code)") }
-                } catch { diagnostic("hover tab event failed: \(error.localizedDescription)") }
-            }
-        }
-    }
-    func stop() { lock.lock(); enabled = false; pending = nil; lock.unlock() }
-}
-
 @MainActor final class SafariHover {
     let window: AXUIElement
     let app: AXUIElement
-    let switcher = ViewerTabSwitcher()
     var onToolbar: ((Bool) -> Void)?
     var onFailure: ((String) -> Void)?
     var bounds: CGRect
@@ -128,6 +80,14 @@ final class ViewerTabSwitcher {
         guard splitters.count >= 2, let tabs = children.first(where: { axValue($0, "AXRole") as? String == "AXOpaqueProviderGroup" }) else { return nil }
         return (tabs, splitters[1])
     }
+    private func select(_ index: Int) {
+        guard rowElements.indices.contains(index - 1) else { return }
+        let result = AXUIElementPerformAction(rowElements[index - 1], kAXPressAction as CFString)
+        if result != .success {
+            diagnostic("hover tab press failed: \(result.rawValue)")
+        }
+    }
+
     private func readRows() {
         guard let (tabs, _) = tabParts() else { rows = []; rowElements = []; return }
         let children = axValue(tabs, "AXChildren") as? [AXUIElement] ?? []
@@ -162,7 +122,7 @@ final class ViewerTabSwitcher {
                 let hits = rows.enumerated().filter { $0.element.contains(p) && p.x < $0.element.minX + scrubWidth }
                 if hits.count == 1 {
                     let index = hits[0].offset + 1
-                    if index != shown { shown = index; switcher.select(index); diagnostic("viewer hover tab=\(index)") }
+                    if index != shown { shown = index; select(index); diagnostic("viewer hover tab=\(index)") }
                 }
             }
         } else if x < zone, p.y > bounds.minY + 8 {
@@ -219,14 +179,14 @@ final class ViewerTabSwitcher {
         guard rows.count > 1 else { throw Failure.message("Expected at least two tab rows for the hover check.") }
         let original = rowElements.firstIndex { (axValue($0, "AXValue") as? NSNumber)?.boolValue == true }
         let target = original == 0 ? 1 : 0
-        switcher.select(target + 1)
+        select(target + 1)
         var selected = false
         for _ in 0..<40 {
             if (axValue(rowElements[target], "AXValue") as? NSNumber)?.boolValue == true { selected = true; break }
             try await Task.sleep(nanoseconds: 25_000_000)
         }
-        if let original { switcher.select(original + 1) }
-        guard selected else { throw Failure.message("Safari did not acknowledge direct hover tab selection.") }
+        if let original { select(original + 1) }
+        guard selected else { throw Failure.message("Safari did not acknowledge Accessibility tab selection.") }
         diagnostic("PASS viewer hover: expanded \(rows.count) rows and selected tab \(target + 1)")
         request(false); try await settle()
         guard tabParts() == nil else { throw Failure.message("Compact left the vertical column present.") }
@@ -235,7 +195,7 @@ final class ViewerTabSwitcher {
     func stop() {
         stopped = true; desired = false
         transition?.cancel(); transition = nil
-        switcher.stop(); setToolbar(false)
+        setToolbar(false)
         if let savedLayout { try? setLayout(savedLayout) }
         rows = []; rowElements = []
     }
