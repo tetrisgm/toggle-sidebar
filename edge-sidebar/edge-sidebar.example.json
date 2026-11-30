@@ -6,7 +6,7 @@
   "collapseNew": true,
   "zone": 75,
   "scrubTabs": true,
-  "hoverDelay": 0.2,
+  "hoverDelay": 0.1,
   "hideDelay": 0
  },
  "com.apple.finder": "sidebar_opt_cmd_s",
