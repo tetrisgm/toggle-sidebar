@@ -2,7 +2,6 @@ import Cocoa
 import ScreenCaptureKit
 import CoreMedia
 import CoreVideo
-import AVFoundation
 
 let diagnosticURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/safari-window.log")
 func diagnostic(_ text: String) {
@@ -51,23 +50,23 @@ func sizeOf(_ e: AXUIElement) -> CGSize? {
 
 // The stream renders on its own queue; only layer assignment goes to the main queue.
 final class Frames: NSObject, SCStreamOutput {
-    var renderer: AVSampleBufferVideoRenderer?
+    weak var view: SafariView?
     var onFrame: (() -> Void)?
     private var samples = 0
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
         samples += 1
         if samples <= 3 { diagnostic("sample \(samples) valid=\(buffer.isValid) image=\(buffer.imageBuffer != nil)") }
-        guard type == .screen, buffer.isValid, buffer.imageBuffer != nil else { return }
+        guard type == .screen, buffer.isValid, let pixel = buffer.imageBuffer else { return }
         let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]]
         guard attachments?.first?[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
-        guard let renderer, renderer.isReadyForMoreMediaData else { return }
-        renderer.enqueue(buffer)
-        if onFrame != nil {
-            DispatchQueue.main.async { [weak self] in
-                self?.onFrame?()
-            }
+        let image = CIImage(cvPixelBuffer: pixel)
+        guard let cg = context.createCGImage(image, from: image.extent) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.view?.layer?.contents = cg
+            self?.onFrame?()
         }
     }
+    private let context = CIContext(options: [.cacheIntermediates: false])
 }
 
 final class ViewerWindow: NSWindow {
@@ -85,12 +84,6 @@ final class ViewerWindow: NSWindow {
     override var canBecomeMain: Bool { true }
 }
 final class SafariView: NSView {
-    override func makeBackingLayer() -> CALayer {
-        let video = AVSampleBufferDisplayLayer()
-        video.videoGravity = .resizeAspect
-        return video
-    }
-    var videoRenderer: AVSampleBufferVideoRenderer? { (layer as? AVSampleBufferDisplayLayer)?.sampleBufferRenderer }
     var targetPID: pid_t = 0
     var targetWindowID: CGWindowID?
     var loggedInputRoutes = Set<CGEventType.RawValue>()
@@ -702,10 +695,10 @@ final class SafariView: NSView {
         diagnostic("capture input destination=\(canvas.targetWindowID ?? 0)")
         let configuration = SCStreamConfiguration()
         configuration.width = Int(bounds.width * 2); configuration.height = Int(bounds.height * 2)
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         configuration.queueDepth = 3; configuration.showsCursor = false
         let stream = SCStream(filter: SCContentFilter(display: source, excludingWindows: []), configuration: configuration, delegate: self)
-        self.stream = stream; frames.renderer = canvas.videoRenderer
+        self.stream = stream; frames.view = canvas
         receivedFrame = false
         frames.onFrame = { [weak self] in self?.receivedFrame = true }
         try stream.addStreamOutput(frames, type: .screen, sampleHandlerQueue: frameQueue)
@@ -894,7 +887,7 @@ final class SafariView: NSView {
                 let bounds = try await resizeDisplay(to: canvas.bounds.size)
                 let configuration = SCStreamConfiguration()
                 configuration.width = Int(bounds.width * 2); configuration.height = Int(bounds.height * 2)
-                configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+                configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
                 configuration.queueDepth = 3; configuration.showsCursor = false
                 try await stream.updateConfiguration(configuration)
                 try Task.checkCancellation()
@@ -944,7 +937,7 @@ final class SafariView: NSView {
             try? axSet(target, "AXPosition", positionValue(savedPosition))
         }
         safariWindow = nil; safariApp = nil
-        display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.videoRenderer?.flush(removingDisplayedImage: true, completionHandler: nil)
+        display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.layer?.contents = nil
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
         canvasBottom.constant = 0
         window.styleMask = [.titled, .closable, .miniaturizable]
