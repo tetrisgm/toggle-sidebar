@@ -243,7 +243,6 @@ final class SafariView: NSView {
     var controls: NSStackView!
     var screenPermission: NSButton!
     var accessibilityPermission: NSButton!
-    var inputPermission: NSButton!
     var screenAccessConfirmed = false
     var permissionTimer: Timer?
     var continueAfterPermissions = false
@@ -254,7 +253,8 @@ final class SafariView: NSView {
     }
     var permissionRows: NSStackView!
     var dragHelp: NSView!
-    let setupSize = NSSize(width: 540, height: 440)
+    let readySize = NSSize(width: 360, height: 100)
+    let setupSize = NSSize(width: 540, height: 310)
     var startTask: Task<Void, Never>?
     var resizeTask: Task<Void, Never>?
     var signalSources: [DispatchSourceSignal] = []
@@ -300,14 +300,6 @@ final class SafariView: NSView {
         accessibilityPermission = NSButton(title: "Enable Accessibility", target: self, action: #selector(requestAccessibilityPermission))
         startButton.target = self; startButton.action = #selector(start)
         stopButton.target = self; stopButton.action = #selector(stop); stopButton.isEnabled = false
-        let emblem = NSImageView(image: NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)!)
-        emblem.symbolConfiguration = .init(pointSize: 38, weight: .regular)
-        emblem.contentTintColor = .controlAccentColor
-        let heading = NSTextField(labelWithString: "Fullscreen Window for Safari")
-        heading.font = .systemFont(ofSize: 26, weight: .semibold)
-        let explanation = NSTextField(labelWithString: "Use Safari full screen inside a window on your desktop.")
-        explanation.textColor = .secondaryLabelColor
-
         func permissionRow(_ title: String, detail: String, symbol: String, button: NSButton) -> NSStackView {
             let glyph = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!)
             glyph.symbolConfiguration = .init(pointSize: 21, weight: .medium)
@@ -330,12 +322,10 @@ final class SafariView: NSView {
         }
         let screenRow = permissionRow("Screen Recording", detail: "Show Safari inside this window.", symbol: "record.circle", button: screenPermission)
         let axRow = permissionRow("Accessibility", detail: "Move and restore the Safari window.", symbol: "accessibility", button: accessibilityPermission)
-        inputPermission = NSButton(title: "Allow Input", target: self, action: #selector(requestInputPermission))
-        let inputRow = permissionRow("Mouse and Keyboard", detail: "Send clicks, scrolling and typing to Safari.", symbol: "cursorarrow", button: inputPermission)
-        permissionRows = NSStackView(views: [screenRow, axRow, inputRow])
+        permissionRows = NSStackView(views: [screenRow, axRow])
         permissionRows.orientation = .vertical
         permissionRows.alignment = .leading
-        for row in [screenRow, axRow, inputRow] {
+        for row in [screenRow, axRow] {
             row.widthAnchor.constraint(equalTo: permissionRows.widthAnchor, constant: -28).isActive = true
         }
         permissionRows.spacing = 14
@@ -362,11 +352,10 @@ final class SafariView: NSView {
         status.maximumNumberOfLines = 3
         status.alignment = .center
         status.textColor = .secondaryLabelColor
-        controls = NSStackView(views: [emblem, heading, explanation, permissionRows, dragHelp, status, startButton])
+        controls = NSStackView(views: [permissionRows, dragHelp, status, startButton])
         controls.orientation = .vertical
         controls.alignment = .centerX
         controls.spacing = 10
-        controls.setCustomSpacing(22, after: explanation)
         canvas.wantsLayer = true
         canvas.layer?.backgroundColor = NSColor.black.cgColor
         canvas.layer?.contentsGravity = .resizeAspect
@@ -379,7 +368,7 @@ final class SafariView: NSView {
         NSLayoutConstraint.activate([
             controls.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             controls.centerYAnchor.constraint(equalTo: content.centerYAnchor),
-            controls.widthAnchor.constraint(equalToConstant: 480),
+            controls.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -60),
             permissionRows.widthAnchor.constraint(equalTo: controls.widthAnchor),
             status.widthAnchor.constraint(equalTo: controls.widthAnchor),
             canvas.leadingAnchor.constraint(equalTo: content.leadingAnchor),
@@ -394,6 +383,8 @@ final class SafariView: NSView {
         let close = NSMenuItem(title: "Close Safari Tab", action: #selector(closeTabFromMenu), keyEquivalent: "w")
         close.target = self; appMenu.addItem(close)
         let restore = NSMenuItem(title: "Restore Safari", action: #selector(stop), keyEquivalent: "."); restore.target = self; appMenu.addItem(restore)
+        let inputSettings = NSMenuItem(title: "Mouse and Keyboard Settings…", action: #selector(requestInputPermission), keyEquivalent: "")
+        inputSettings.target = self; appMenu.addItem(inputSettings)
         appMenu.addItem(.separator())
         appMenu.addItem(NSMenuItem(title: "Quit Safari Window", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         NSApp.mainMenu = menu
@@ -417,22 +408,29 @@ final class SafariView: NSView {
         accessibilityPermission.isHidden = AXIsProcessTrusted()
         screenPermission.isEnabled = installed && !permissionRequestRunning
         accessibilityPermission.isEnabled = installed
-        inputPermission.isHidden = installed && CGPreflightPostEventAccess()
-        inputPermission.isEnabled = installed
-        for (row, button) in zip(permissionRows.arrangedSubviews, [screenPermission!, accessibilityPermission!, inputPermission!]) {
+        for (row, button) in zip(permissionRows.arrangedSubviews, [screenPermission!, accessibilityPermission!]) {
             row.isHidden = button.isHidden
         }
         // Global event access can be false when macOS grants access only to Safari.
         let ready = screenPermission.isHidden && accessibilityPermission.isHidden
-        let needsPermissions = !ready || !inputPermission.isHidden
+        let needsPermissions = !ready
         permissionRows.isHidden = !needsPermissions || !installed
         dragHelp.isHidden = !needsPermissions || !installed
         startButton.isHidden = !ready || !installed
         startButton.isEnabled = installed && ready && !busy && !active
+        status.isHidden = installed && ready
+        if !active && !busy && !controls.isHidden {
+            let size = installed && ready ? readySize : setupSize
+            if window.contentMinSize != size {
+                window.contentMinSize = size
+                window.setContentSize(size)
+                window.center()
+            }
+        }
         if !installed {
             status.stringValue = "Install first: drag Safari Window into Applications, then open that copy. Permissions are requested from the installed app."
         }
-        if continueAfterPermissions && ready && inputPermission.isHidden && !busy && !active {
+        if continueAfterPermissions && ready && !busy && !active {
             continueAfterPermissions = false
             start()
         }
@@ -509,8 +507,15 @@ final class SafariView: NSView {
         status.stringValue = "Opening Safari Window…"
         startTask = Task { @MainActor in
             do { try await setup() }
-            catch { diagnostic("startup error: \(error.localizedDescription)"); await restore(); status.stringValue = error.localizedDescription }
-            busy = false; startButton.isEnabled = !active
+            catch { diagnostic("startup error: \(error.localizedDescription)"); await restore()
+                if !(error is CancellationError) {
+                    let alert = NSAlert()
+                    alert.messageText = "Couldn’t pin Safari"
+                    alert.informativeText = error.localizedDescription
+                    alert.beginSheetModal(for: window, completionHandler: nil)
+                }
+            }
+            busy = false; updatePermissionControls()
         }
     }
     var desiredViewerSize: CGSize {

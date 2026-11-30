@@ -16,7 +16,10 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
         require(delegate.accessibilityPermission.isHidden == AXIsProcessTrusted(), "accessibility state mismatch")
         let ready = delegate.installed && delegate.screenPermission.isHidden && delegate.accessibilityPermission.isHidden
         require(delegate.startButton.isEnabled == ready && delegate.startButton.isHidden == !ready, "start action should require permissions and installation")
-        require(delegate.canvas.isHidden && delegate.window.contentView?.bounds.size == delegate.setupSize, "setup should open without the browsing canvas")
+        require(delegate.canvas.isHidden && delegate.window.contentView?.bounds.size == (ready ? delegate.readySize : delegate.setupSize), "setup should open without the browsing canvas")
+        if ready {
+            require(delegate.controls.arrangedSubviews.filter { !$0.isHidden } == [delegate.startButton], "ready window should show only the pin button")
+        }
         require((delegate.dragHelp as? NSStackView)?.arrangedSubviews.first is AppIconDragView, "draggable bundle icon missing")
         delegate.window.styleMask = [.resizable, .closable, .miniaturizable]
         delegate.window.contentView?.layoutSubtreeIfNeeded()
