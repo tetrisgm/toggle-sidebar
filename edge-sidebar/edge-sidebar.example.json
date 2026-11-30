@@ -6,8 +6,9 @@
   "collapseNew": true,
   "zone": 75,
   "scrubTabs": true,
-  "hoverDelay": 0.1,
-  "hideDelay": 0
+  "hoverDelay": 0.04,
+  "hideDelay": 0,
+  "hoverSlop": 8
  },
  "com.apple.finder": "sidebar_opt_cmd_s",
  "com.apple.Notes": "sidebar_opt_cmd_s",

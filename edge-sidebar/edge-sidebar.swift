@@ -13,7 +13,7 @@ let dwell = 0.06, grace = 0.3
 let scrubWidth: CGFloat = 160 // only the left part of a tab row selects it; moving right keeps the current tab
 
 let configURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/edge-sidebar.json")
-struct Rule { let show: String; let hide: String; let activate: Bool; let collapseNew: Bool; let zone: CGFloat; var scrub: Bool = false; var hoverDelay: Double = dwell; var hideDelay: Double = grace }
+struct Rule { let show: String; let hide: String; let activate: Bool; let collapseNew: Bool; let zone: CGFloat; var scrub: Bool = false; var hoverDelay: Double = dwell; var hideDelay: Double = grace; var hoverSlop: CGFloat = 0 }
 var table: [String: Rule] = [:], tableDate = Date.distantPast
 func loadTable() {
   guard let d = (try? FileManager.default.attributesOfItem(atPath: configURL.path))?[.modificationDate] as? Date, d != tableDate,
@@ -22,7 +22,7 @@ func loadTable() {
   for (k, v) in j {
     if let s = v as? String { table[k] = Rule(show: s, hide: s, activate: true, collapseNew: false, zone: zone) }
     else if let o = v as? [String: Any], let sh = o["show"] as? String, let hi = o["hide"] as? String {
-      table[k] = Rule(show: sh, hide: hi, activate: o["activate"] as? Bool ?? true, collapseNew: o["collapseNew"] as? Bool ?? false, zone: CGFloat(o["zone"] as? Double ?? Double(zone)), scrub: o["scrubTabs"] as? Bool ?? false, hoverDelay: max(0, o["hoverDelay"] as? Double ?? dwell), hideDelay: max(0, o["hideDelay"] as? Double ?? grace))
+      table[k] = Rule(show: sh, hide: hi, activate: o["activate"] as? Bool ?? true, collapseNew: o["collapseNew"] as? Bool ?? false, zone: CGFloat(o["zone"] as? Double ?? Double(zone)), scrub: o["scrubTabs"] as? Bool ?? false, hoverDelay: max(0, o["hoverDelay"] as? Double ?? dwell), hideDelay: max(0, o["hideDelay"] as? Double ?? grace), hoverSlop: CGFloat(max(0, o["hoverSlop"] as? Double ?? 0)))
     }
   }
 }
@@ -142,7 +142,11 @@ func endScrub() {
   if let t = s.shown { note("scrub: stayed on tab \(t)") }
 }
 var last = CGPoint(x: -1, y: -1)
-var candidate: (id: Int, since: Date)? = nil
+// With hoverSlop enabled, dwell measures a pause near one point, rather than time spent crossing the zone.
+func hoverMoved(from anchor: CGPoint, to point: CGPoint, slop: CGFloat) -> Bool {
+  slop > 0 && hypot(point.x - anchor.x, point.y - anchor.y) > slop
+}
+var candidate: (id: Int, since: Date, anchor: CGPoint)? = nil
 var revealed: (hit: Hit, rule: Rule, outSince: Date?)? = nil
 loadTable()
 Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
@@ -169,7 +173,10 @@ Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
   guard h.rect.width >= minSize.width, h.rect.height >= minSize.height, inVisibleArea(p),
         p.y >= h.rect.minY + skipTop, p.y <= h.rect.maxY - 8 else {
     note("ignored \(h.bundle): window \(Int(h.rect.width))x\(Int(h.rect.height)) pointer x=\(Int(p.x)) y=\(Int(p.y)) visible=\(inVisibleArea(p))"); candidate = nil; return }
-  if candidate?.id != h.id { candidate = (h.id, Date()); if trigger.hoverDelay > 0 { return } }
+  if candidate?.id != h.id || hoverMoved(from: candidate!.anchor, to: p, slop: trigger.hoverSlop) {
+    candidate = (h.id, Date(), p)
+    if trigger.hoverDelay > 0 { return }
+  }
   if Date().timeIntervalSince(candidate!.since) >= trigger.hoverDelay { candidate = nil; revealed = (h, trigger, nil); if trigger.scrub { startScrub() }; note("show \(h.bundle) pointer x=\(Int(p.x)) y=\(Int(p.y))"); send(trigger.show, to: h.pid, activate: trigger.activate) }
 }
 // Apps with "collapseNew": windows that appear (and the ones present at start) get the hide trigger once.
