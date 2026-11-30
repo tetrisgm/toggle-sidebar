@@ -580,6 +580,7 @@ final class SafariView: NSView {
             status.stringValue = "Allow the remaining permissions before pinning Safari."
             return
         }
+        diagnostic("pin requested")
         busy = true; startButton.isEnabled = false
         status.stringValue = "Opening Safari Window…"
         startTask = Task { @MainActor in
@@ -601,7 +602,7 @@ final class SafariView: NSView {
     }
     func setup() async throws {
         // Ask the capture API before moving Safari or creating any display.
-        _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let initialContent = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         screenAccessConfirmed = true; updatePermissionControls()
         try Task.checkCancellation()
         guard let safari = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").first else {
@@ -612,8 +613,6 @@ final class SafariView: NSView {
                 if (count of windows) = 0 then return 0
                 set chosen to front window
                 set miniaturized of chosen to false
-                set index of chosen to 1
-                activate
                 return id of chosen
             end tell
             """)
@@ -682,7 +681,8 @@ final class SafariView: NSView {
         status.stringValue = "Creating a temporary display…"
         let viewerSize = desiredViewerSize
         let aspect = viewerSize.width / max(viewerSize.height, 1)
-        let minimumHeight = max(900, size.height + 120, (size.width + 80) / aspect)
+        let fits = size.width <= viewerSize.width && size.height <= viewerSize.height
+        let minimumHeight = fits ? viewerSize.height : max(900, size.height + 120, (size.width + 80) / aspect)
         let virtualWidth = UInt32(ceil(minimumHeight * aspect / 2) * 2)
         let virtualHeight = UInt32(ceil(minimumHeight / 2) * 2)
         guard let virtual = SidebarVirtualDisplay(width: virtualWidth, height: virtualHeight) else { throw Failure.message("This macOS version refused to create a virtual display.") }
@@ -722,9 +722,31 @@ final class SafariView: NSView {
         var bounds = initialBounds
         diagnostic("virtual display \(virtual.displayID) bounds=\(bounds)")
         canvas.displayBounds = bounds; canvas.targetPID = safari.processIdentifier
+        // Hold the original window in place visually while WindowServer transfers it.
+        var preview: NSPanel?
+        defer { preview?.orderOut(nil) }
+        if let source = initialContent.windows.first(where: { $0.windowID == UInt32(chosenID) }) {
+            let filter = SCContentFilter(desktopIndependentWindow: source)
+            let config = captureConfiguration(CGRect(origin: .zero, size: size))
+            config.ignoreShadowsSingleWindow = true
+            if let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) {
+                let frame = CGRect(x: pos.x, y: CGDisplayBounds(CGMainDisplayID()).height - pos.y - size.height,
+                                   width: size.width, height: size.height)
+                let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+                let view = NSImageView()
+                view.image = NSImage(cgImage: image, size: size)
+                view.imageScaling = .scaleAxesIndependently
+                panel.contentView = view
+                panel.level = .floating
+                panel.hidesOnDeactivate = false
+                panel.orderFrontRegardless()
+                preview = panel
+            }
+        }
+        try Task.checkCancellation()
         func moveToVirtualDisplay() async throws {
             AXUIElementPerformAction(target, kAXRaiseAction as CFString)
-            try axSet(target, "AXPosition", positionValue(CGPoint(x: bounds.minX + 40, y: bounds.minY + 60)))
+            try axSet(target, "AXPosition", positionValue(CGPoint(x: bounds.minX + min(40, bounds.width - size.width), y: bounds.minY + min(60, bounds.height - size.height))))
             // A single AX geometry read can reflect the new position before
             // WindowServer has finished transferring the window between displays.
             var stableReads = 0
@@ -788,7 +810,7 @@ final class SafariView: NSView {
         }
         // Once Safari is full screen, shrink the monitor to the actual desktop window size.
         // Safari then lays out the page at that size, rather than scaling a larger desktop.
-        bounds = try await resizeDisplay(to: desiredViewerSize)
+        if bounds.size != viewerSize { bounds = try await resizeDisplay(to: viewerSize) }
         canvas.displayBounds = bounds
         try Task.checkCancellation()
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
@@ -824,12 +846,15 @@ final class SafariView: NSView {
         window.styleMask = [.nonactivatingPanel, .closable, .miniaturizable, .resizable]
         window.contentMinSize = NSSize(width: 640, height: 480)
         window.setContentSize(bounds.size)
-        window.center()
+        if let preview { window.setFrameTopLeftPoint(NSPoint(x: preview.frame.minX, y: preview.frame.maxY)) }
+        else { window.center() }
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
         active = true; canvas.inputEnabled = true; stopButton.isEnabled = true
         safari.activate(options: [])
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(canvas)
+        preview?.orderOut(nil)
+        diagnostic("pinned viewer interactive")
         status.stringValue = "Safari is full screen on the temporary display. Test clicks, scrolling and typing. ⌘. restores Safari. Input forwarding is experimental."
         let hover = SafariHover(window: target, app: app, bounds: bounds)
         self.hover = hover
