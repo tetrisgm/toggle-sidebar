@@ -844,6 +844,7 @@ final class SafariView: NSView {
         controls.isHidden = true
         canvas.isHidden = false
         window.styleMask = [.nonactivatingPanel, .closable, .miniaturizable, .resizable]
+        updateWindowCorners()
         window.contentMinSize = NSSize(width: 640, height: 480)
         window.setContentSize(bounds.size)
         if let preview { window.setFrameTopLeftPoint(NSPoint(x: preview.frame.minX, y: preview.frame.maxY)) }
@@ -940,6 +941,18 @@ final class SafariView: NSView {
             diagnostic("viewer toolbar requested visible=\(visible) result=\(result.rawValue)")
         }
     }
+    private func updateWindowCorners() {
+        let borderless = !window.styleMask.contains(.titled)
+        window.isOpaque = !borderless
+        window.backgroundColor = borderless ? .clear : .windowBackgroundColor
+        if let content = window.contentView {
+            content.wantsLayer = true
+            content.layer?.cornerCurve = .continuous
+            content.layer?.cornerRadius = borderless ? 16 : 0
+            content.layer?.masksToBounds = borderless
+        }
+        window.invalidateShadow()
+    }
     func setViewerTitleBarVisible(_ visible: Bool) {
         guard window.styleMask.contains(.titled) != visible else { return }
         let frame = window.frame
@@ -948,6 +961,7 @@ final class SafariView: NSView {
         } else {
             window.styleMask.remove(.titled)
         }
+        updateWindowCorners()
         // Clip the bottom while the title bar is showing so Safari keeps its viewport.
         canvasBottom.constant = frame.height - window.contentRect(forFrameRect: frame).height
         window.setFrame(frame, display: true)
@@ -973,11 +987,9 @@ final class SafariView: NSView {
         if NSEvent.pressedMouseButtons == 0 {
             let distance = window.frame.maxY - mouse.y
             let threshold: CGFloat = window.styleMask.contains(.titled) ? canvasBottom.constant + 64 : 6
-            setViewerTitleBarVisible(viewerHit && distance <= threshold)
-        }
-        let local = canvas.convert(window.convertPoint(fromScreen: mouse), from: nil)
-        let nearTop = viewerHit && local.y <= canvas.bounds.minY + 36
-        if NSEvent.pressedMouseButtons == 0 {
+            let nearTop = viewerHit && distance <= threshold
+            setViewerTitleBarVisible(nearTop)
+            let local = canvas.convert(window.convertPoint(fromScreen: mouse), from: nil)
             let point: CGPoint?
             if nearTop {
                 // The title bar is outside the capture. Map it to Safari's top edge.
@@ -1088,6 +1100,7 @@ final class SafariView: NSView {
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
         canvasBottom.constant = 0
         window.styleMask = [.nonactivatingPanel, .titled, .closable, .miniaturizable]
+        updateWindowCorners()
         window.contentMinSize = setupSize
         window.setContentSize(setupSize)
         window.center()
