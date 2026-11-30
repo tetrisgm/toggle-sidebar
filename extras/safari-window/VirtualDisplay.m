@@ -75,3 +75,37 @@ void RevealSpaceForWindow(CGWindowID window) {
         }
     }
 }
+
+#import <dlfcn.h>
+// New SDKs omit the display-stream entry points. Use them only on systems
+// which still provide this video-only fallback.
+@implementation SidebarDisplayCapture {
+    CGDisplayStreamRef _stream;
+    CGError (*_stopStream)(CGDisplayStreamRef);
+}
+- (instancetype)initWithDisplay:(CGDirectDisplayID)display width:(size_t)width height:(size_t)height queue:(dispatch_queue_t)queue frame:(void (^)(CVPixelBufferRef))frame {
+    if (!(self = [super init])) return nil;
+    CGDisplayStreamRef (*create)(CGDirectDisplayID, size_t, size_t, int32_t, CFDictionaryRef, dispatch_queue_t, CGDisplayStreamFrameAvailableHandler) = dlsym(RTLD_DEFAULT, "CGDisplayStreamCreateWithDispatchQueue");
+    CGError (*start)(CGDisplayStreamRef) = dlsym(RTLD_DEFAULT, "CGDisplayStreamStart");
+    _stopStream = dlsym(RTLD_DEFAULT, "CGDisplayStreamStop");
+    if (!create || !start || !_stopStream) return nil;
+    _stream = create(display, width, height, kCVPixelFormatType_32BGRA, NULL, queue, ^(CGDisplayStreamFrameStatus status, uint64_t time, IOSurfaceRef surface, CGDisplayStreamUpdateRef update) {
+        if (status != kCGDisplayStreamFrameStatusFrameComplete || !surface) return;
+        CVPixelBufferRef pixel = NULL;
+        if (CVPixelBufferCreateWithIOSurface(NULL, surface, NULL, &pixel) == kCVReturnSuccess) {
+            frame(pixel);
+            CVPixelBufferRelease(pixel);
+        }
+    });
+    if (!_stream || start(_stream) != kCGErrorSuccess) return nil;
+    return self;
+}
+- (void)stop {
+    if (_stream) {
+        _stopStream(_stream);
+        CFRelease(_stream);
+        _stream = NULL;
+    }
+}
+- (void)dealloc { [self stop]; }
+@end

@@ -62,6 +62,9 @@ final class Frames: NSObject, SCStreamOutput {
         guard type == .screen, buffer.isValid, let pixel = buffer.imageBuffer else { return }
         let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]]
         guard attachments?.first?[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
+        present(pixel)
+    }
+    func present(_ pixel: CVPixelBuffer) {
         var image: CGImage?
         guard VTCreateCGImageFromCVPixelBuffer(pixel, options: nil, imageOut: &image) == noErr, let cg = image else { return }
         pendingLock.lock()
@@ -338,6 +341,7 @@ final class SafariView: NSView {
     let startButton = NSButton(title: "Pin Safari in Fullscreen Window", target: nil, action: nil)
     let stopButton = NSButton(title: "Restore Safari", target: nil, action: nil)
     let canvas = SafariView()
+    var displayCapture: SidebarDisplayCapture?
     let frames = Frames()
     var display: SidebarVirtualDisplay?
     var stream: SCStream?
@@ -722,14 +726,43 @@ final class SafariView: NSView {
         var bounds = initialBounds
         diagnostic("virtual display \(virtual.displayID) bounds=\(bounds)")
         canvas.displayBounds = bounds; canvas.targetPID = safari.processIdentifier
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        try Task.checkCancellation()
+        guard let source = content.displays.first(where: { $0.displayID == virtual.displayID }) else { throw Failure.message("The temporary display is missing from screen capture.") }
+        let configuration = captureConfiguration(CGRect(origin: .zero, size: viewerSize))
+        let filter = SCContentFilter(display: source, excludingWindows: [])
+        var preparedStream: SCStream?
+        let preparation = Task.detached(priority: .userInitiated) {
+            SCStream(filter: filter, configuration: configuration, delegate: self)
+        }
+        let delivery = Task { @MainActor in
+            let result = await preparation.value
+            if !Task.isCancelled { preparedStream = result }
+        }
+        defer { delivery.cancel() }
+        for _ in 0..<25 {
+            if preparedStream != nil { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
         // Hold the original window in place visually while WindowServer transfers it.
         var preview: NSPanel?
         defer { preview?.orderOut(nil) }
-        if let source = initialContent.windows.first(where: { $0.windowID == UInt32(chosenID) }) {
+        if preparedStream != nil, let source = initialContent.windows.first(where: { $0.windowID == UInt32(chosenID) }) {
             let filter = SCContentFilter(desktopIndependentWindow: source)
             let config = captureConfiguration(CGRect(origin: .zero, size: size))
             config.ignoreShadowsSingleWindow = true
-            if let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) {
+            var snapshot: CGImage?
+            var finished = false
+            let previewTask = Task { @MainActor in
+                let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                if !Task.isCancelled { snapshot = image; finished = true }
+            }
+            defer { previewTask.cancel() }
+            for _ in 0..<12 {
+                if finished { break }
+                try await Task.sleep(nanoseconds: 25_000_000)
+            }
+            if let image = snapshot {
                 let frame = CGRect(x: pos.x, y: CGDisplayBounds(CGMainDisplayID()).height - pos.y - size.height,
                                    width: size.width, height: size.height)
                 let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -813,9 +846,6 @@ final class SafariView: NSView {
         if bounds.size != viewerSize { bounds = try await resizeDisplay(to: viewerSize) }
         canvas.displayBounds = bounds
         try Task.checkCancellation()
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        try Task.checkCancellation()
-        guard let source = content.displays.first(where: { $0.displayID == virtual.displayID }) else { throw Failure.message("The temporary display is missing from screen capture.") }
         // Target the captured Safari window as well as its process. The real
         // pointer is over the viewer, so WindowServer hit testing sees another window.
         canvas.targetWindowID = nil
@@ -826,13 +856,16 @@ final class SafariView: NSView {
         }
         canvas.loggedInputRoutes.removeAll()
         diagnostic("capture input destination=\(canvas.targetWindowID ?? 0)")
-        let configuration = captureConfiguration(bounds)
-        let stream = SCStream(filter: SCContentFilter(display: source, excludingWindows: []), configuration: configuration, delegate: self)
-        self.stream = stream; frames.view = canvas
+        frames.view = canvas
         receivedFrame = false
         frames.onFrame = { [weak self] in self?.receivedFrame = true }
-        try stream.addStreamOutput(frames, type: .screen, sampleHandlerQueue: frameQueue)
-        try await stream.startCapture()
+        if let stream = preparedStream {
+            self.stream = stream
+            try stream.addStreamOutput(frames, type: .screen, sampleHandlerQueue: frameQueue)
+            try await stream.startCapture()
+        } else {
+            try startDisplayCapture(bounds)
+        }
         diagnostic("capture started")
         for _ in 0..<100 {
             if receivedFrame { break }
@@ -1013,6 +1046,16 @@ final class SafariView: NSView {
         configuration.queueDepth = 3; configuration.showsCursor = false
         return configuration
     }
+    private func startDisplayCapture(_ bounds: CGRect) throws {
+        guard let display, let capture = SidebarDisplayCapture(display: display.displayID,
+            width: Int(bounds.width * 2), height: Int(bounds.height * 2), queue: frameQueue,
+            frame: { [frames] pixel in if let pixel { frames.present(pixel) } }) else {
+            throw Failure.message("macOS could not start display capture.")
+        }
+        displayCapture?.stop()
+        displayCapture = capture
+        diagnostic("video-only display capture started")
+    }
     func viewportSize(_ size: CGSize) -> CGSize {
         CGSize(width: min(4096, max(640, size.width.rounded())), height: min(4096, max(480, size.height.rounded())))
     }
@@ -1044,11 +1087,12 @@ final class SafariView: NSView {
             defer { resizeTask = nil }
             do {
                 try await Task.sleep(nanoseconds: 50_000_000)
-                guard active, let stream else { return }
+                guard active else { return }
                 hover?.testing = true
                 let bounds = try await resizeDisplay(to: canvas.bounds.size)
                 let configuration = captureConfiguration(bounds)
-                try await stream.updateConfiguration(configuration)
+                if let stream { try await stream.updateConfiguration(configuration) }
+                else { try startDisplayCapture(bounds) }
                 try Task.checkCancellation()
                 canvas.displayBounds = bounds
                 hover?.bounds = bounds; hover?.testing = false
@@ -1080,6 +1124,7 @@ final class SafariView: NSView {
         hover?.stop(); hover = nil
         heartbeat?.invalidate(); heartbeat = nil
         canvas.releaseButtons(); canvas.inputEnabled = false
+        displayCapture?.stop(); displayCapture = nil
         frames.onFrame = nil
         if let stream { try? await stream.stopCapture() }; stream = nil
         if let target = safariWindow {

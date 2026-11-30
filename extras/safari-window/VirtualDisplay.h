@@ -11,3 +11,9 @@ extern void CGEventSetWindowLocation(CGEventRef event, CGPoint point);
 @end
 // Reveal an existing window when Accessibility omits windows on inactive Spaces.
 extern void RevealSpaceForWindow(CGWindowID window);
+
+#import <CoreVideo/CoreVideo.h>
+@interface SidebarDisplayCapture : NSObject
+- (instancetype)initWithDisplay:(CGDirectDisplayID)display width:(size_t)width height:(size_t)height queue:(dispatch_queue_t)queue frame:(void (^)(CVPixelBufferRef))frame;
+- (void)stop;
+@end
