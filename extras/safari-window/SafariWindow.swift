@@ -79,6 +79,7 @@ final class SafariView: NSView {
     var inputEnabled = false
     var buttons = Set<CGMouseButton.RawValue>()
     override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var isFlipped: Bool { true }
     override func updateTrackingAreas() {
         trackingAreas.forEach(removeTrackingArea)
@@ -491,17 +492,25 @@ final class SafariView: NSView {
         var bounds = initialBounds
         diagnostic("virtual display \(virtual.displayID) bounds=\(bounds)")
         canvas.displayBounds = bounds; canvas.targetPID = safari.processIdentifier
-        // Accommodate Safari's actual minimum size instead of assuming it accepts a shrink request.
-        try axSet(target, "AXPosition", positionValue(CGPoint(x: bounds.minX + 40, y: bounds.minY + 60)))
-        var moved = false
-        for _ in 0..<40 {
-            if let p = pointOf(target), let z = sizeOf(target), bounds.contains(CGRect(origin: p, size: z)) { moved = true; break }
-            try await Task.sleep(nanoseconds: 50_000_000)
+        func moveToVirtualDisplay() async throws {
+            AXUIElementPerformAction(target, kAXRaiseAction as CFString)
+            try axSet(target, "AXPosition", positionValue(CGPoint(x: bounds.minX + 40, y: bounds.minY + 60)))
+            // A single AX geometry read can reflect the new position before
+            // WindowServer has finished transferring the window between displays.
+            var stableReads = 0
+            for _ in 0..<40 {
+                if let position = pointOf(target), let size = sizeOf(target),
+                   bounds.contains(CGRect(origin: position, size: size)) {
+                    stableReads += 1
+                    if stableReads == 6 { return }
+                } else {
+                    stableReads = 0
+                }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            throw Failure.message("Safari did not settle on the temporary display.")
         }
-        diagnostic("move verified=\(moved) actual=\(String(describing: pointOf(target))) \(String(describing: sizeOf(target)))")
-        guard moved else { throw Failure.message("Safari did not move fully onto the virtual display; full screen was cancelled.") }
-        safari.activate()
-        AXUIElementPerformAction(target, kAXRaiseAction as CFString)
+        try await moveToVirtualDisplay()
         try axSet(target, "AXFullScreen", kCFBooleanTrue)
         func waitForFullScreen() async throws -> Bool {
             for _ in 0..<80 {
@@ -516,6 +525,21 @@ final class SafariView: NSView {
             return false
         }
         var ready = try await waitForFullScreen()
+        if !ready, (axValue(target, "AXFullScreen") as? Bool) == true,
+           let position = pointOf(target), let size = sizeOf(target),
+           !bounds.contains(CGPoint(x: position.x + size.width / 2, y: position.y + size.height / 2)) {
+            diagnostic("Safari went full screen on a physical display; retrying on the temporary display")
+            try axSet(target, "AXFullScreen", kCFBooleanFalse)
+            for _ in 0..<80 {
+                if (axValue(target, "AXFullScreen") as? Bool) == false { break }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            if (axValue(target, "AXFullScreen") as? Bool) == false {
+                try await moveToVirtualDisplay()
+                try axSet(target, "AXFullScreen", kCFBooleanTrue)
+                ready = try await waitForFullScreen()
+            }
+        }
         // Safari can accept the AX setter without starting the transition. Use its
         // full-screen button only if the same window is still entirely on our display.
         if !ready, (axValue(target, "AXFullScreen") as? Bool) == false,
@@ -566,7 +590,9 @@ final class SafariView: NSView {
         window.center()
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
         active = true; canvas.inputEnabled = true; stopButton.isEnabled = true
-        window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); window.makeFirstResponder(canvas)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(canvas)
         status.stringValue = "Safari is full screen on the temporary display. Test clicks, scrolling and typing. ⌘. restores Safari. Input forwarding is experimental."
         let hover = SafariHover(window: target, app: app, bounds: bounds)
         self.hover = hover
@@ -647,10 +673,7 @@ final class SafariView: NSView {
                 let x = min(max(local.x, canvas.imageRect.minX), canvas.imageRect.maxX - 1)
                 point = canvas.imageRect.contains(local) ? canvas.mapped(local) :
                     canvas.mapped(CGPoint(x: x, y: canvas.imageRect.minY + 1))
-                if local.y < canvas.bounds.minY, let point, let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
-                                                  mouseCursorPosition: point, mouseButton: .left) {
-                    event.postToPid(canvas.targetPID)
-                }
+
             } else {
                 point = viewerHit && canvas.imageRect.contains(local) ? canvas.mapped(local) : nil
             }
