@@ -527,15 +527,16 @@ final class SafariView: NSView {
         _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         screenAccessConfirmed = true; updatePermissionControls()
         try Task.checkCancellation()
-        guard let safari = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").first else { throw Failure.message("Open Safari with a normal window first.") }
+        guard let safariURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") else {
+            throw Failure.message("Safari could not be found on this Mac.")
+        }
+        // Reopening also asks Safari to surface a browser window when it is
+        // already running on another Space or has closed its last window.
+        let safari = try await NSWorkspace.shared.openApplication(at: safariURL, configuration: .init())
         let app = AXUIElementCreateApplication(safari.processIdentifier)
         AXUIElementSetMessagingTimeout(app, 2)
-        safari.unhide()
-        NSApp.yieldActivation(to: safari)
-        let activated = safari.activate(from: .current, options: [.activateAllWindows])
-        diagnostic("Safari activation request=\(activated)")
         var candidateWindow: AXUIElement?
-        for attempt in 0..<5 {
+        for attempt in 0..<25 {
             var windows = axValue(app, "AXWindows") as? [AXUIElement] ?? []
             for name in ["AXFocusedWindow", "AXMainWindow"] {
                 if let value = axValue(app, name), CFGetTypeID(value) == AXUIElementGetTypeID() {
@@ -551,13 +552,50 @@ final class SafariView: NSView {
                 }
             }
             if candidateWindow != nil { break }
+            if attempt == 5 {
+                // Safari may retain tabs in a window on a vanished full-screen Space.
+                // Ask Safari itself to bring that window back before creating another.
+                let script = NSAppleScript(source: """
+                    tell application "Safari"
+                        if (count of windows) > 0 then
+                            set miniaturized of front window to true
+                            set miniaturized of front window to false
+                            set index of front window to 1
+                        else
+                            make new document
+                        end if
+                        activate
+                    end tell
+                    """)
+                var error: NSDictionary?
+                script?.executeAndReturnError(&error)
+                if let error { diagnostic("Safari window recovery error=\(error[NSAppleScript.errorNumber] ?? 0)") }
+            }
+            if attempt == 15 {
+                if let item = safariMenuItem(app, menuTitle: "File", itemTitle: "New Window") {
+                    let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
+                    diagnostic("Safari new window request=\(result.rawValue)")
+                }
+            }
             diagnostic("Safari window discovery attempt=\(attempt + 1) unavailable")
             try await Task.sleep(nanoseconds: 200_000_000)
         }
-        guard let target = candidateWindow, let pos = pointOf(target), let size = sizeOf(target) else {
-            throw Failure.message("Safari is not exposing its browser window to Accessibility. Bring its normal window forward and retry Start.")
+        guard let target = candidateWindow else {
+            throw Failure.message("Safari opened, but no browser window became available. Open a Safari window and try pinning again.")
         }
-        guard (axValue(target, "AXFullScreen") as? Bool) != true else { throw Failure.message("Exit Safari full screen before starting; the wrapper restores a normal window.") }
+        if (axValue(target, "AXFullScreen") as? Bool) == true {
+            try axSet(target, "AXFullScreen", kCFBooleanFalse)
+            for _ in 0..<50 {
+                try await Task.sleep(nanoseconds: 100_000_000)
+                if (axValue(target, "AXFullScreen") as? Bool) == false { break }
+            }
+            guard (axValue(target, "AXFullScreen") as? Bool) == false else {
+                throw Failure.message("Safari could not leave its current full-screen Space.")
+            }
+        }
+        guard let pos = pointOf(target), let size = sizeOf(target) else {
+            throw Failure.message("Safari’s window moved during setup. Try pinning again.")
+        }
         safariApp = app; safariWindow = target; savedPosition = pos; savedSize = size
         diagnostic("starting; original Safari frame=\(pos) \(size)")
         originalDisplays = activeDisplays()
@@ -769,17 +807,21 @@ final class SafariView: NSView {
         return true
     }
 
-    func toolbarMenuItem() -> AXUIElement? {
-        guard let app = safariApp, let rawBar = axValue(app, "AXMenuBar") else { return nil }
+    func safariMenuItem(_ app: AXUIElement, menuTitle: String, itemTitle: String) -> AXUIElement? {
+        guard let rawBar = axValue(app, "AXMenuBar") else { return nil }
         let bar = rawBar as! AXUIElement
         let items = axValue(bar, "AXChildren") as? [AXUIElement] ?? []
-        guard let viewMenu = items.first(where: { axValue($0, "AXTitle") as? String == "View" }) else { return nil }
+        guard let viewMenu = items.first(where: { axValue($0, "AXTitle") as? String == menuTitle }) else { return nil }
         for menu in axValue(viewMenu, "AXChildren") as? [AXUIElement] ?? [] {
             for item in axValue(menu, "AXChildren") as? [AXUIElement] ?? [] {
-                if axValue(item, "AXTitle") as? String == "Always Show Toolbar in Full Screen" { return item }
+                if axValue(item, "AXTitle") as? String == itemTitle { return item }
             }
         }
         return nil
+    }
+
+    func toolbarMenuItem() -> AXUIElement? {
+        safariApp.flatMap { safariMenuItem($0, menuTitle: "View", itemTitle: "Always Show Toolbar in Full Screen") }
     }
 
     func setToolbarVisible(_ visible: Bool) {
