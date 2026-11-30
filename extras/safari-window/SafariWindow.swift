@@ -130,41 +130,6 @@ final class SafariView: NSView {
         var id: CGWindowID = 0
         targetWindowID = pinnedWindow.flatMap { _AXUIElementGetWindow($0, &id) == .success && id != 0 ? id : nil }
     }
-    private var waitingForSafari: Task<Void, Never>?
-    private var pendingPointerEvents: [CGEvent] = []
-
-    private func deliverPointerEvent(_ event: CGEvent) {
-        if waitingForSafari != nil {
-            pendingPointerEvents.append(event)
-            return
-        }
-        let down = event.type == .leftMouseDown || event.type == .rightMouseDown || event.type == .otherMouseDown
-        guard down, let safari = NSRunningApplication(processIdentifier: targetPID), !safari.isActive else {
-            event.postToPid(targetPID)
-            return
-        }
-
-        // Activation is asynchronous. Hold the original down, any drag, and
-        // the matching up together until Safari can receive a foreground click.
-        pendingPointerEvents.append(event)
-        waitingForSafari = Task { @MainActor in
-            safari.activate(options: [])
-            for _ in 0..<100 {
-                if Task.isCancelled { return }
-                if safari.isActive { break }
-                try? await Task.sleep(nanoseconds: 10_000_000)
-            }
-            guard !Task.isCancelled else { return }
-            if safari.isActive {
-                window?.makeKeyAndOrderFront(nil)
-                window?.makeFirstResponder(self)
-            }
-            for queued in pendingPointerEvents { queued.postToPid(targetPID) }
-            pendingPointerEvents.removeAll()
-            waitingForSafari = nil
-        }
-    }
-
     func postPointerEvent(_ event: CGEvent, at point: CGPoint) {
         guard targetWindowID != nil else { return }
         event.location = point
@@ -180,7 +145,7 @@ final class SafariView: NSView {
            loggedInputRoutes.insert(event.type.rawValue).inserted {
             diagnostic("pointer event type=\(event.type.rawValue) destination=\(targetWindowID ?? 0) insideDisplay=\(displayBounds.contains(point))")
         }
-        deliverPointerEvent(event)
+        event.postToPid(targetPID)
     }
     func postMouse(_ event: NSEvent, _ type: CGEventType, _ button: CGMouseButton) {
         guard inputEnabled else { return }
@@ -236,18 +201,57 @@ final class SafariView: NSView {
         }
     }
     override func mouseMoved(with e: NSEvent) { postMouse(e, .mouseMoved, .left) }
+    private var pendingPress: (element: AXUIElement, down: NSEvent)?
+    private func clickableElement(at point: CGPoint) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(targetPID)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        var element: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &element) == .success else { return nil }
+        for _ in 0..<4 {
+            guard let current = element else { break }
+            let role = axValue(current, "AXRole") as? String
+            if role == "AXLink" || role == "AXButton" {
+                var actions: CFArray?
+                if AXUIElementCopyActionNames(current, &actions) == .success,
+                   (actions as? [String])?.contains(kAXPressAction as String) == true { return current }
+            }
+            guard role != "AXWebArea", let parent = axValue(current, "AXParent") else { break }
+            element = (parent as! AXUIElement)
+        }
+        return nil
+    }
     override func mouseDown(with e: NSEvent) {
         if e.modifierFlags.contains([.command, .option]) { window?.performDrag(with: e); return }
         guard inputEnabled, imageRect.contains(convert(e.locationInWindow, from: nil)) else { return }
         window?.makeFirstResponder(self)
         buttons.insert(CGMouseButton.left.rawValue)
+        let local = convert(e.locationInWindow, from: nil)
+        if e.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty,
+           let element = clickableElement(at: mapped(local)) {
+            pendingPress = (element, e)
+            return
+        }
         postMouse(e, .leftMouseDown, .left)
     }
     override func mouseUp(with e: NSEvent) {
         defer { buttons.remove(CGMouseButton.left.rawValue) }
+        if let press = pendingPress {
+            pendingPress = nil
+            let result = AXUIElementPerformAction(press.element, kAXPressAction as CFString)
+            // A timeout may follow a successful action. Never replay that click.
+            if result == .success || result == .cannotComplete { return }
+            postMouse(press.down, .leftMouseDown, .left)
+        }
         postMouse(e, .leftMouseUp, .left)
     }
     override func mouseDragged(with e: NSEvent) {
+        if let press = pendingPress {
+            let delta = NSPoint(x: e.locationInWindow.x - press.down.locationInWindow.x,
+                                y: e.locationInWindow.y - press.down.locationInWindow.y)
+            if hypot(delta.x, delta.y) < 3 { return }
+            pendingPress = nil
+            postMouse(press.down, .leftMouseDown, .left)
+        }
         postMouse(e, .leftMouseDragged, .left)
     }
     override func rightMouseDown(with e: NSEvent) { guard inputEnabled, imageRect.contains(convert(e.locationInWindow, from: nil)) else { return }; buttons.insert(CGMouseButton.right.rawValue); postMouse(e, .rightMouseDown, .right) }
@@ -283,8 +287,7 @@ final class SafariView: NSView {
         forwardKey(e); return true
     }
     func releaseButtons() {
-        waitingForSafari?.cancel(); waitingForSafari = nil
-        pendingPointerEvents.removeAll()
+        if pendingPress != nil { buttons.remove(CGMouseButton.left.rawValue); pendingPress = nil }
         guard targetPID != 0 else { return }
         for raw in buttons {
             let button = CGMouseButton(rawValue: raw) ?? .left
