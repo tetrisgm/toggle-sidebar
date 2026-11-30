@@ -55,3 +55,23 @@
 }
 - (CGDirectDisplayID)displayID { return _display.displayID; }
 @end
+
+extern int CGSMainConnectionID(void);
+extern CFArrayRef CGSCopySpacesForWindows(int connection, int mask, CFArrayRef windows);
+extern CFArrayRef CGSCopyManagedDisplaySpaces(int connection);
+extern int CGSManagedDisplaySetCurrentSpace(int connection, CFStringRef display, uint64_t space);
+
+void RevealSpaceForWindow(CGWindowID window) {
+    int connection = CGSMainConnectionID();
+    NSArray *spaces = CFBridgingRelease(CGSCopySpacesForWindows(connection, 7, (__bridge CFArrayRef)@[@(window)]));
+    if (spaces.count != 1) return;
+    NSNumber *target = spaces.firstObject;
+    NSArray *displays = CFBridgingRelease(CGSCopyManagedDisplaySpaces(connection));
+    for (NSDictionary *display in displays) {
+        if ([[display[@"Spaces"] valueForKey:@"id64"] containsObject:target] &&
+            ![display[@"Current Space"][@"id64"] isEqual:target]) {
+            CGSManagedDisplaySetCurrentSpace(connection, (__bridge CFStringRef)display[@"Display Identifier"], target.unsignedLongLongValue);
+            return;
+        }
+    }
+}

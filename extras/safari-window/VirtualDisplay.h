@@ -9,3 +9,5 @@ extern void CGEventSetWindowLocation(CGEventRef event, CGPoint point);
 - (BOOL)resizeToWidth:(unsigned int)width height:(unsigned int)height;
 - (instancetype)initWithWidth:(unsigned int)width height:(unsigned int)height;
 @end
+// Reveal an existing window when Accessibility omits windows on inactive Spaces.
+extern void RevealSpaceForWindow(CGWindowID window);
