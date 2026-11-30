@@ -101,7 +101,26 @@ final class SafariView: NSView {
         return CGPoint(x: displayBounds.minX + (point.x - rect.minX) / max(rect.width, 1) * displayBounds.width,
                        y: displayBounds.minY + (point.y - rect.minY) / max(rect.height, 1) * displayBounds.height)
     }
+    private var lastWindowLookup: TimeInterval = 0
+    func refreshInputWindow() {
+        lastWindowLookup = ProcessInfo.processInfo.systemUptime
+        let visibleWindows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        targetWindowID = visibleWindows.first { info in
+            guard (info[kCGWindowOwnerPID as String] as? Int32) == targetPID,
+                  (info[kCGWindowLayer as String] as? Int) == 0,
+                  let raw = info[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: raw) else { return false }
+            return frame.contains(CGPoint(x: displayBounds.midX, y: displayBounds.midY))
+                && frame.width >= displayBounds.width * 0.9 && frame.height >= displayBounds.height * 0.9
+        }?[kCGWindowNumber as String] as? CGWindowID
+    }
     func postPointerEvent(_ event: CGEvent, at point: CGPoint) {
+        // Safari may replace the fullscreen transition window after capture starts.
+        if event.type == .leftMouseDown || event.type == .rightMouseDown || event.type == .otherMouseDown ||
+            (event.type == .scrollWheel && ProcessInfo.processInfo.systemUptime - lastWindowLookup >= 0.25) {
+            refreshInputWindow()
+        }
+        guard targetWindowID != nil else { return }
         event.location = point
         if let targetWindowID {
             // WindowServer field 51 identifies the receiving window. The hit-test
@@ -651,30 +670,10 @@ final class SafariView: NSView {
         guard let source = content.displays.first(where: { $0.displayID == virtual.displayID }) else { throw Failure.message("The temporary display is missing from screen capture.") }
         // Target the captured Safari window as well as its process. The real
         // pointer is over the viewer, so WindowServer hit testing sees another window.
-        let safariWindows = content.windows.filter {
-            $0.owningApplication?.processID == safari.processIdentifier && $0.windowLayer == 0
+        canvas.refreshInputWindow()
+        guard canvas.targetWindowID != nil else {
+            throw Failure.message("Safari’s full-screen window is unavailable for input. Try pinning it again.")
         }
-        func overlap(_ frame: CGRect) -> CGFloat {
-            let visible = frame.intersection(bounds)
-            return visible.isNull ? 0 : visible.width * visible.height
-        }
-        canvas.targetWindowID = safariWindows
-            .filter { overlap($0.frame) > bounds.width * bounds.height / 2 }
-            .max { overlap($0.frame) < overlap($1.frame) }?.windowID
-        if canvas.targetWindowID == nil,
-           let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] {
-            let candidates = windows.compactMap { info -> (CGWindowID, CGFloat)? in
-                guard (info[kCGWindowOwnerPID as String] as? Int32) == safari.processIdentifier,
-                      (info[kCGWindowLayer as String] as? Int) == 0,
-                      let id = info[kCGWindowNumber as String] as? CGWindowID,
-                      let raw = info[kCGWindowBounds as String] as? NSDictionary,
-                      let frame = CGRect(dictionaryRepresentation: raw) else { return nil }
-                let area = overlap(frame)
-                return area > bounds.width * bounds.height / 2 ? (id, area) : nil
-            }
-            canvas.targetWindowID = candidates.max { $0.1 < $1.1 }?.0
-        }
-        diagnostic("capture Safari window candidates=\(safariWindows.count)")
         canvas.loggedInputRoutes.removeAll()
         diagnostic("capture input destination=\(canvas.targetWindowID ?? 0)")
         let configuration = SCStreamConfiguration()
