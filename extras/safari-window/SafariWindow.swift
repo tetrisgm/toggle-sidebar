@@ -3,6 +3,19 @@ import ScreenCaptureKit
 import CoreMedia
 import CoreVideo
 
+let diagnosticURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/safari-window.log")
+func diagnostic(_ text: String) {
+    let line = "\(Date().timeIntervalSince1970) \(text)\n"
+    if !FileManager.default.fileExists(atPath: diagnosticURL.path) { FileManager.default.createFile(atPath: diagnosticURL.path, contents: nil) }
+    if let h = try? FileHandle(forWritingTo: diagnosticURL) {
+        defer { try? h.close() }; _ = try? h.seekToEnd(); try? h.write(contentsOf: Data(line.utf8))
+    }
+}
+func activeDisplays() -> [CGDirectDisplayID: CGRect] {
+    var ids = [CGDirectDisplayID](repeating: 0, count: 32); var count: UInt32 = 0
+    CGGetActiveDisplayList(32, &ids, &count)
+    return Dictionary(uniqueKeysWithValues: ids.prefix(Int(count)).map { ($0, CGDisplayBounds($0)) })
+}
 // Prototype: the virtual display is process-owned and disappears on exit.
 // No launch job, security preference, or persistent display profile is installed.
 func axValue(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -34,13 +47,20 @@ func sizeOf(_ e: AXUIElement) -> CGSize? {
 // The stream renders on its own queue; only layer assignment goes to the main queue.
 final class Frames: NSObject, SCStreamOutput {
     weak var view: SafariView?
+    var onFrame: (() -> Void)?
+    private var samples = 0
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        samples += 1
+        if samples <= 3 { diagnostic("sample \(samples) valid=\(buffer.isValid) image=\(buffer.imageBuffer != nil)") }
         guard type == .screen, buffer.isValid, let pixel = buffer.imageBuffer else { return }
         let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]]
         guard attachments?.first?[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
         let image = CIImage(cvPixelBuffer: pixel)
         guard let cg = context.createCGImage(image, from: image.extent) else { return }
-        DispatchQueue.main.async { [weak self] in self?.view?.layer?.contents = cg }
+        DispatchQueue.main.async { [weak self] in
+            self?.view?.layer?.contents = cg
+            self?.onFrame?()
+        }
     }
     private let context = CIContext(options: [.cacheIntermediates: false])
 }
@@ -147,6 +167,8 @@ final class SafariView: NSView {
     var savedPosition = CGPoint.zero
     var savedSize = CGSize.zero
     var toolbarChanged = false
+    var receivedFrame = false
+    var originalDisplays: [CGDirectDisplayID: CGRect] = [:]
     var busy = false
     var closing = false
     var terminationReady = false
@@ -155,6 +177,7 @@ final class SafariView: NSView {
     let frameQueue = DispatchQueue(label: "safari-window.frames", qos: .userInteractive)
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        diagnostic("launched; screen=\(CGPreflightScreenCaptureAccess()) accessibility=\(AXIsProcessTrusted())")
         window = ViewerWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Safari Window — Prototype"
         window.minSize = NSSize(width: 640, height: 480)
@@ -228,7 +251,7 @@ final class SafariView: NSView {
         busy = true; startButton.isEnabled = false
         startTask = Task { @MainActor in
             do { try await setup() }
-            catch { await restore(); status.stringValue = error.localizedDescription }
+            catch { diagnostic("startup error: \(error.localizedDescription)"); await restore(); status.stringValue = error.localizedDescription }
             busy = false; startButton.isEnabled = !active
         }
     }
@@ -241,37 +264,59 @@ final class SafariView: NSView {
               let pos = pointOf(target), let size = sizeOf(target) else { throw Failure.message("No normal Safari browser window found.") }
         guard (axValue(target, "AXFullScreen") as? Bool) != true else { throw Failure.message("Exit Safari full screen before starting; the wrapper restores a normal window.") }
         safariApp = app; safariWindow = target; savedPosition = pos; savedSize = size
+        diagnostic("starting; original Safari frame=\(pos) \(size)")
+        originalDisplays = activeDisplays()
         status.stringValue = "Creating a temporary display…"
         guard let virtual = SidebarVirtualDisplay(width: 1440, height: 900) else { throw Failure.message("This macOS version refused to create a virtual display.") }
         display = virtual
-        // Keep the temporary monitor separate from the two existing monitor layouts.
-        var existing = [CGDirectDisplayID](repeating: 0, count: 32); var count: UInt32 = 0
-        CGGetActiveDisplayList(32, &existing, &count)
-        let maxX = existing.prefix(Int(count)).filter { $0 != virtual.displayID }.map { CGDisplayBounds($0).maxX }.max() ?? 0
-        var config: CGDisplayConfigRef?
-        if CGBeginDisplayConfiguration(&config) == .success, let config {
-            CGConfigureDisplayOrigin(config, virtual.displayID, Int32(maxX + 100), 0)
-            CGCompleteDisplayConfiguration(config, .forSession)
-        }
         for _ in 0..<30 {
             if CGDisplayIsOnline(virtual.displayID) != 0 { break }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        let bounds = CGDisplayBounds(virtual.displayID)
-        guard bounds.width > 0 else { throw Failure.message("The virtual display did not become ready.") }
-        canvas.displayBounds = bounds; canvas.targetPID = safari.processIdentifier
-        try axSet(target, "AXPosition", positionValue(CGPoint(x: bounds.minX + 40, y: bounds.minY + 60)))
-        try axSet(target, "AXSize", sizeValue(CGSize(width: 1280, height: 780)))
-        // Let the window server associate the moved window with the new monitor.
-        try await Task.sleep(nanoseconds: 200_000_000)
-        try axSet(target, "AXFullScreen", kCFBooleanTrue)
-        var ready = false
-        for _ in 0..<60 {
-            if (axValue(target, "AXFullScreen") as? Bool) == true { ready = true; break }
+        let maxX = originalDisplays.values.map(\.maxX).max() ?? 0
+        let desiredOrigin = CGPoint(x: maxX, y: 0)
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success, let config else { throw Failure.message("Cannot begin temporary display arrangement.") }
+        var arrangementOK = true
+        for (id, rect) in originalDisplays {
+            if CGConfigureDisplayOrigin(config, id, Int32(rect.minX), Int32(rect.minY)) != .success { arrangementOK = false }
+        }
+        if CGConfigureDisplayOrigin(config, virtual.displayID, Int32(desiredOrigin.x), 0) != .success { arrangementOK = false }
+        guard arrangementOK else { CGCancelDisplayConfiguration(config); throw Failure.message("Cannot arrange the temporary display safely.") }
+        let result = CGCompleteDisplayConfiguration(config, .forSession)
+        diagnostic("display arrangement result=\(result.rawValue)")
+        guard result == .success else { throw Failure.message("Temporary display arrangement failed (\(result.rawValue)).") }
+        for _ in 0..<40 {
+            let live = activeDisplays()
+            if live[virtual.displayID]?.origin == desiredOrigin && originalDisplays.allSatisfy({ live[$0.key] == $0.value }) { break }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        guard ready else { throw Failure.message("Safari did not enter full screen on the virtual display.") }
-        // Toggle only this Safari preference if it was checked, and restore it on exit.
+        let live = activeDisplays()
+        guard let bounds = live[virtual.displayID], bounds.origin == desiredOrigin,
+              originalDisplays.allSatisfy({ live[$0.key] == $0.value }) else { throw Failure.message("macOS did not settle on the requested display layout; Safari was not moved.") }
+        diagnostic("virtual display \(virtual.displayID) bounds=\(bounds)")
+        canvas.displayBounds = bounds; canvas.targetPID = safari.processIdentifier
+        // Resize first: moving a window wider than the virtual monitor can be clamped back onto a physical display.
+        try axSet(target, "AXSize", sizeValue(CGSize(width: 1280, height: 780)))
+        try axSet(target, "AXPosition", positionValue(CGPoint(x: bounds.minX + 40, y: bounds.minY + 60)))
+        var moved = false
+        for _ in 0..<40 {
+            if let p = pointOf(target), let z = sizeOf(target), bounds.contains(CGRect(origin: p, size: z)) { moved = true; break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        diagnostic("move verified=\(moved) actual=\(String(describing: pointOf(target))) \(String(describing: sizeOf(target)))")
+        guard moved else { throw Failure.message("Safari did not move fully onto the virtual display; full screen was cancelled.") }
+        safari.activate()
+        AXUIElementPerformAction(target, kAXRaiseAction as CFString)
+        try axSet(target, "AXFullScreen", kCFBooleanTrue)
+        var ready = false
+        for _ in 0..<80 {
+            if (axValue(target, "AXFullScreen") as? Bool) == true, let p = pointOf(target), let z = sizeOf(target),
+               bounds.contains(CGPoint(x: p.x + z.width / 2, y: p.y + z.height / 2)), abs(z.width - bounds.width) < 4 { ready = true; break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        diagnostic("fullscreen verified=\(ready) actual=\(String(describing: pointOf(target))) \(String(describing: sizeOf(target)))")
+        guard ready else { throw Failure.message("Safari entered full screen on the wrong display or did not finish; restoring it.") }
         if let item = toolbarMenuItem(), let mark = axValue(item, "AXMenuItemMarkChar") as? String, !mark.isEmpty {
             if AXUIElementPerformAction(item, kAXPressAction as CFString) == .success { toolbarChanged = true }
         }
@@ -285,8 +330,17 @@ final class SafariView: NSView {
         configuration.queueDepth = 3; configuration.showsCursor = false
         let stream = SCStream(filter: SCContentFilter(display: source, excludingWindows: []), configuration: configuration, delegate: self)
         self.stream = stream; frames.view = canvas
+        receivedFrame = false
+        frames.onFrame = { [weak self] in self?.receivedFrame = true }
         try stream.addStreamOutput(frames, type: .screen, sampleHandlerQueue: frameQueue)
         try await stream.startCapture()
+        diagnostic("capture started")
+        for _ in 0..<100 {
+            if receivedFrame { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard receivedFrame else { throw Failure.message("Screen capture started but delivered no usable frame. Safari has been restored; see ~/Library/Logs/safari-window.log.") }
+        diagnostic("first frame rendered")
         try Task.checkCancellation()
         controls.isHidden = true; status.isHidden = true; canvasTop.constant = 0
         window.styleMask = [.borderless, .resizable]
@@ -324,6 +378,7 @@ final class SafariView: NSView {
     func restore() async {
         heartbeat?.invalidate(); heartbeat = nil
         canvas.releaseButtons(); canvas.inputEnabled = false
+        frames.onFrame = nil
         if let stream { try? await stream.stopCapture() }; stream = nil
         if let target = safariWindow {
             if toolbarChanged, let item = toolbarMenuItem() { AXUIElementPerformAction(item, kAXPressAction as CFString) }
@@ -337,7 +392,7 @@ final class SafariView: NSView {
             try? axSet(target, "AXPosition", positionValue(savedPosition))
         }
         safariWindow = nil; safariApp = nil
-        display = nil; active = false; stopButton.isEnabled = false; canvas.layer?.contents = nil
+        display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.layer?.contents = nil
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         controls.isHidden = false; status.isHidden = false; canvasTop.constant = 105
     }

@@ -20,7 +20,10 @@ The builder refuses to overwrite an existing app. Supply a new output path for a
 extras/safari-window/build.sh "/tmp/Safari Window.app"
 ```
 
-This is an ad hoc signed local build, not a notarized release.
+The builder uses an existing Developer ID Application identity when exactly one is available,
+otherwise it falls back to ad hoc signing. Set `SAFARI_WINDOW_SIGN_IDENTITY` to choose an identity.
+Keep the signing identity stable to retain macOS permission approvals across builds. This is a local
+build, not a notarized release.
 
 ## Try it
 
@@ -37,6 +40,9 @@ The first normal-size Safari window in Accessibility window order is selected. I
 and size are remembered in memory. If “Always Show Toolbar in Full Screen” was checked, the app
 turns it off for the session and restores it on exit. Setup errors and ordinary termination run the
 same restoration path. The virtual display is owned by the process and disappears when it exits.
+Startup verifies display arrangement, Safari's position before and after entering full screen, and
+receipt of a rendered capture frame. A failed check restores Safari rather than opening an empty viewer.
+Diagnostics without tab titles or page content are in `~/Library/Logs/safari-window.log`.
 
 ## What is verified
 

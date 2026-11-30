@@ -9,3 +9,8 @@ input forwarding remain unverified. The permission buttons request access and de
 Next: validate capture, top-toolbar reveal, clicking, scrolling, typing and the Command–period restoration
 path before integrating the existing hover-tab behavior. Build and coordinate/display-lifecycle checks
 are described in the prototype README.
+
+The first interactive attempt entered full screen on a physical monitor and showed an empty viewer.
+Placement now resizes before moving, verifies window/display geometry, and waits for a rendered frame.
+The local app uses the existing Developer ID identity to keep permission approvals stable across builds.
+Awaiting fresh approval and a retry of this corrected build. Runtime diagnostics: `~/Library/Logs/safari-window.log`.
