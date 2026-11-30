@@ -27,6 +27,27 @@ The signed prototype uses bundle identifier `local.toggle-sidebar.safari-viewer`
 test identifier is retired because macOS retained stale signing requirements for it. This is a local
 build, not a notarized release.
 
+## Installable disk image
+
+Package a fresh build with an Applications shortcut:
+
+```sh
+extras/safari-window/build.sh "/tmp/Safari Window Preview.app"
+extras/safari-window/package.sh "/tmp/Safari Window Preview.app" "/tmp/Safari Window Preview.dmg"
+```
+
+Open the DMG, drag the app to Applications, and launch that installed copy. Setup disables
+permission requests outside `/Applications` or the user's Applications folder to avoid granting
+access to a temporary build. The setup screen explains both permissions and offers a draggable
+app icon for Settings panes that accept app files; the + button is the fallback.
+Completed permission buttons disappear. After clicking an Enable button, setup continues automatically
+when both permissions are recognised; an already-approved launch retains the explicit Start button.
+The app polls permission state while foregrounded and checks again on returning from Settings.
+It never grants access itself. A macOS-requested relaunch still requires reopening the app.
+
+The DMG is a development preview, not a public release. Signing, notarization and stapling must
+be completed for public distribution; packaging alone does not make it Gatekeeper-ready.
+
 ## Try it
 
 1. Open a normal Safari browser window.
@@ -34,7 +55,7 @@ build, not a notarized release.
    The buttons request access and open the relevant System Settings pane when needed. Approve access yourself;
    the app does not grant permissions or change security settings.
    Each permission button disappears after access is recognised, including when returning from Settings.
-3. If macOS requires a relaunch, quit and reopen Safari Window. Click **Start Safari Window**.
+3. Setup continues after both approvals. If macOS requires a relaunch, quit and reopen Safari Window, then click **Start Safari Window**.
 4. The viewer becomes borderless. Test clicking, typing, scrolling, and moving toward the top edge.
 5. The viewer includes native hover controls: the left edge reveals expanded Vertical tabs; moving right or leaving
    returns to Compact. It reads Safari’s reveal zone, delay and movement tolerance from `~/.config/edge-sidebar.json`
@@ -89,12 +110,13 @@ this prototype as a verified replacement for normal Safari browsing.
 Use the executable inside a built app:
 
 ```sh
+"/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-onboarding
 "/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-hover
 "/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-mapping
 "/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-display
 ```
 
-The second check briefly adds a display, then verifies the original active-display IDs are restored.
+The display check briefly adds a display, then verifies the original active-display IDs are restored.
 Run it only when no other display configuration is changing.
 
 The private API declarations were checked against

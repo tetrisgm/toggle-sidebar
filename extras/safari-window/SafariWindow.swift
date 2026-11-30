@@ -153,12 +153,29 @@ final class SafariView: NSView {
     }
 }
 
+// Drag the installed bundle into a Settings pane that accepts application files.
+@MainActor final class AppIconDragView: NSImageView, NSDraggingSource {
+    override func mouseDown(with event: NSEvent) {
+        let item = NSDraggingItem(pasteboardWriter: Bundle.main.bundleURL as NSURL)
+        item.setDraggingFrame(bounds, contents: image)
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+}
+
 @MainActor final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, SCStreamDelegate {
     var window: NSWindow!
     var controls: NSStackView!
     var screenPermission: NSButton!
     var accessibilityPermission: NSButton!
     var screenAccessConfirmed = false
+    var permissionTimer: Timer?
+    var continueAfterPermissions = false
+    var permissionRequestRunning = false
+    var installed: Bool {
+        let path = Bundle.main.bundleURL.resolvingSymlinksInPath().path
+        return path.hasPrefix("/Applications/") || path.hasPrefix(NSHomeDirectory() + "/Applications/")
+    }
     var canvasTop: NSLayoutConstraint!
     var startTask: Task<Void, Never>?
     var resizeTask: Task<Void, Never>?
@@ -204,17 +221,31 @@ final class SafariView: NSView {
         accessibilityPermission = NSButton(title: "Enable Accessibility", target: self, action: #selector(requestAccessibilityPermission))
         startButton.target = self; startButton.action = #selector(start)
         stopButton.target = self; stopButton.action = #selector(stop); stopButton.isEnabled = false
-        controls = NSStackView(views: [startButton, stopButton, screenPermission!, accessibilityPermission!])
-        controls.spacing = 12
-        status.stringValue = "Use the permission buttons below if needed, then click Start with a normal Safari window open. ⌘. restores Safari; ⌘Q quits."
+        let heading = NSTextField(labelWithString: "Set up Safari Window")
+        heading.font = .systemFont(ofSize: 22, weight: .semibold)
+        let explanation = NSTextField(wrappingLabelWithString: "Two permissions let Safari appear here and respond to your mouse and keyboard. Approve each request in macOS; setup continues when both are ready.")
+        explanation.maximumNumberOfLines = 2
+        let icon = AppIconDragView(frame: NSRect(x: 0, y: 0, width: 48, height: 48))
+        icon.image = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+        icon.toolTip = "Drag this app icon into the permission list in System Settings, or use its + button."
+        icon.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        let dragHint = NSTextField(wrappingLabelWithString: "App missing from Settings? Drag this icon into its list, or click + and select Safari Window in Applications.")
+        let iconRow = NSStackView(views: [icon, dragHint]); iconRow.spacing = 12
+        let actions = NSStackView(views: [startButton, stopButton]); actions.spacing = 12
+        controls = NSStackView(views: [heading, explanation, screenPermission!, accessibilityPermission!, iconRow, actions])
+        controls.orientation = .vertical; controls.alignment = .leading; controls.spacing = 10
+        screenPermission.toolTip = "Show Safari's temporary display inside this window."
+        accessibilityPermission.toolTip = "Move and restore Safari and control its tabs and toolbar."
+        status.stringValue = "Open a normal Safari window before continuing. ⌘. restores Safari; ⌘Q quits."
         status.maximumNumberOfLines = 3
         canvas.wantsLayer = true; canvas.layer?.backgroundColor = NSColor.black.cgColor
         canvas.layer?.contentsGravity = .resizeAspect
-        canvasTop = canvas.topAnchor.constraint(equalTo: content.topAnchor, constant: 105)
+        canvasTop = canvas.topAnchor.constraint(equalTo: content.topAnchor, constant: 300)
         for view in [controls!, status, canvas] { view.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(view) }
         NSLayoutConstraint.activate([
-            controls.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12), controls.topAnchor.constraint(equalTo: content.topAnchor, constant: 10),
-            status.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12), status.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12), status.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 8),
+            controls.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20), controls.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20), controls.topAnchor.constraint(equalTo: content.topAnchor, constant: 16),
+            status.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20), status.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20), status.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 10),
             canvas.leadingAnchor.constraint(equalTo: content.leadingAnchor), canvas.trailingAnchor.constraint(equalTo: content.trailingAnchor), canvasTop, canvas.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
         let menu = NSMenu()
@@ -225,6 +256,9 @@ final class SafariView: NSView {
         appMenu.addItem(NSMenuItem(title: "Quit Safari Window", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         NSApp.mainMenu = menu
         updatePermissionControls()
+        permissionTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { if NSApp.isActive { self?.updatePermissionControls() } }
+        }
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         for number in [SIGTERM, SIGINT] {
             signal(number, SIG_IGN)
@@ -236,19 +270,35 @@ final class SafariView: NSView {
     }
     func updatePermissionControls() {
         guard screenPermission != nil else { return }
-        screenPermission.isHidden = screenAccessConfirmed || CGPreflightScreenCaptureAccess()
+        screenAccessConfirmed = screenAccessConfirmed || CGPreflightScreenCaptureAccess()
+        screenPermission.isHidden = screenAccessConfirmed
         accessibilityPermission.isHidden = AXIsProcessTrusted()
+        screenPermission.isEnabled = installed && !permissionRequestRunning
+        accessibilityPermission.isEnabled = installed
+        startButton.isEnabled = installed && !busy && !active
+        if !installed {
+            status.stringValue = "Install first: drag Safari Window into Applications, then open that copy. Permissions are requested from the installed app."
+        }
+        if continueAfterPermissions && screenAccessConfirmed && AXIsProcessTrusted() && !busy && !active {
+            continueAfterPermissions = false
+            start()
+        }
     }
     func applicationDidBecomeActive(_ notification: Notification) { updatePermissionControls() }
     @objc func requestScreenPermission() {
+        guard installed, !permissionRequestRunning else { return }
+        continueAfterPermissions = true
+        permissionRequestRunning = true
+        updatePermissionControls()
         status.stringValue = "Requesting Screen Recording access…"
         Task { @MainActor in
+            defer { permissionRequestRunning = false; updatePermissionControls() }
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
                 screenAccessConfirmed = true
                 updatePermissionControls()
                 diagnostic("ScreenCaptureKit access succeeded; displays=\(content.displays.count)")
-                status.stringValue = "Screen Recording access works. Enable Accessibility if needed, then click Start."
+                status.stringValue = "Screen Recording is ready. Enable Accessibility to continue."
             } catch {
                 diagnostic("ScreenCaptureKit permission request: \(error.localizedDescription)")
                 NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
@@ -258,6 +308,8 @@ final class SafariView: NSView {
     }
 
     @objc func requestAccessibilityPermission() {
+        guard installed else { return }
+        continueAfterPermissions = true
         if AXIsProcessTrusted() {
             updatePermissionControls()
             status.stringValue = "Accessibility is enabled. Enable Screen Recording if needed, then click Start."
@@ -274,7 +326,7 @@ final class SafariView: NSView {
         alert.runModal()
     }
     @objc func start() {
-        guard !busy, !active else { return }
+        guard installed, !busy, !active else { return }
         guard AXIsProcessTrusted() else {
             status.stringValue = "Permission needed. Click Enable Screen Recording and Enable Accessibility, approve the macOS prompts, then click Start again."
             return
@@ -577,7 +629,7 @@ final class SafariView: NSView {
         display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.layer?.contents = nil
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        controls.isHidden = false; status.isHidden = false; canvasTop.constant = 105
+        controls.isHidden = false; status.isHidden = false; canvasTop.constant = 300
     }
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
         DispatchQueue.main.async { [weak self] in
@@ -590,6 +642,7 @@ final class SafariView: NSView {
         if terminationReady { return .terminateNow }
         guard !closing else { return .terminateCancel }
         closing = true
+        permissionTimer?.invalidate(); permissionTimer = nil
         startTask?.cancel()
         Task { @MainActor in
             await startTask?.value

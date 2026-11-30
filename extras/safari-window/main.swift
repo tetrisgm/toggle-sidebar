@@ -1,11 +1,29 @@
 import Cocoa
+import ScreenCaptureKit
 
 // A failed developer check should exit with an error, not open a macOS crash dialog.
 func require(_ condition: @autoclosure () -> Bool, _ message: String = "check failed") {
     guard condition() else { fputs("FAIL: \(message)\n", stderr); exit(1) }
 }
 
-if CommandLine.arguments.contains("--self-test-hover") {
+if CommandLine.arguments.contains("--self-test-onboarding") {
+    MainActor.assumeIsolated {
+        let app = NSApplication.shared
+        let delegate = App()
+        app.setActivationPolicy(.regular)
+        delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        require(delegate.controls.arrangedSubviews.count == 6, "setup sections missing")
+        require(delegate.screenPermission.isHidden == (delegate.screenAccessConfirmed || CGPreflightScreenCaptureAccess()), "screen permission state mismatch")
+        require(delegate.accessibilityPermission.isHidden == AXIsProcessTrusted(), "accessibility state mismatch")
+        require(delegate.startButton.isEnabled == delegate.installed, "install location gate mismatch")
+        require(delegate.canvasTop.constant == 300, "setup layout inset mismatch")
+        let iconRow = delegate.controls.arrangedSubviews[4] as! NSStackView
+        require(iconRow.arrangedSubviews.first is AppIconDragView, "draggable bundle icon missing")
+        delegate.permissionTimer?.invalidate()
+        delegate.window.orderOut(nil)
+        print("PASS: setup sections, permission visibility, install gate and draggable app icon")
+    }
+} else if CommandLine.arguments.contains("--self-test-hover") {
     var intent = HoverIntent()
     var failed = false
     func check(_ pass: Bool, _ label: String) { if !pass { fputs("FAIL: \(label)\n", stderr); failed = true } }

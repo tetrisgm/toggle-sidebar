@@ -1,19 +1,14 @@
 # Current work
 
-The installed signed app is `/Applications/Safari Window.app`; source and build instructions are in
-[extras/safari-window](../extras/safari-window/README.md). Native capture, Retina viewport resizing and
-user-reported input forwarding were verified before this change.
+Safari Window is installed at `/Applications/Safari Window.app`. The standalone preview now includes
+a guided permission setup, draggable app icon, automatic continuation after approval, and a DMG packager.
+See [build and packaging instructions](../extras/safari-window/README.md). Onboarding checks, mapping,
+hover intent, signature verification and mounted DMG contents pass. The DMG is not notarized.
 
-Current changes add a native viewer hover controller for tab reveal, direct-event tab selection and top-edge
-toolbar reveal; retain the app delegate explicitly; retry Safari window discovery with focused/main-window
-fallbacks; and make failed developer checks exit without crash dialogs. Builds, hover-intent checks and
-coordinate checks pass.
+Native hover controls remain experimental: the earlier real-Safari integration check did not pass.
+Foreground capture and viewport resizing had passed before those controls were added; input forwarding
+was reported working by the user. Do not describe the full viewer as production-ready.
 
-Blocker: real-Safari integration has not passed. Safari activation is rejected during background startup,
-and Accessibility reads return -25204 or an AXApplication object instead of its browser window. The latest
-build is open, awaiting the user's requested foreground Start click with `--verify-session` enabled. Do not
-claim native hover is verified or push the changes until this check passes.
-
-Next: inspect `~/Library/Logs/safari-window.log` after the foreground Start click, resolve any native hover
-failure, then test toolbar reveal, viewport resizing and Safari restoration. Physical pointer testing is still
-required. Privacy settings were not edited or reset; existing Developer ID signing preserves approval identity.
+Next: run the documented `--verify-session` check with the installed app foregrounded, resolve native
+hover failures, and physically test toolbar reveal, resizing and restoration. Permission approval stays
+with the user; no privacy settings were edited or reset. Public distribution still needs notarization.
