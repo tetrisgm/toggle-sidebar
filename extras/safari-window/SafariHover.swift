@@ -28,6 +28,7 @@ struct HoverIntent {
     private var lastRows: TimeInterval = 0
     private var rowRefresh: Task<Void, Never>?
     private var shown: Int?
+    private var toolbarCheck: Task<Void, Never>?
     private var toolbar = false
     private var savedLayout: String?
     private var zone: CGFloat = 75
@@ -174,9 +175,21 @@ struct HoverIntent {
     }
     private func setToolbar(_ visible: Bool) {
         guard visible != toolbar else { return }
+        toolbarCheck?.cancel()
         toolbar = visible
         if !revealed { try? setLayout(visible ? "Separate" : "Compact") }
         onToolbar?(visible)
+        guard visible else { return }
+        toolbarCheck = Task { @MainActor [weak self] in
+            for delay: UInt64 in [250_000_000, 750_000_000] {
+                do { try await Task.sleep(nanoseconds: delay) } catch { return }
+                guard let self, toolbar, !stopped else { return }
+                if !desired, !revealed, selectedLayout() != "Separate" {
+                    try? setLayout("Separate")
+                }
+                onToolbar?(true)
+            }
+        }
     }
     func request(_ visible: Bool) {
         guard !stopped else { return }
