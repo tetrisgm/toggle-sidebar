@@ -399,7 +399,15 @@ final class SafariView: NSView {
         if allowed {
             status.stringValue = "Mouse and keyboard access is ready."
         } else {
-            status.stringValue = "Approve mouse and keyboard access in the macOS prompt. If macOS asks you to reopen this app, do that before pinning Safari."
+            let version = ProcessInfo.processInfo.operatingSystemVersion
+            let splitSettings = version.majorVersion > 27 || (version.majorVersion == 27 && version.minorVersion >= 3)
+            let pane = splitSettings ? "System & App Protection Override" : "Accessibility"
+            status.stringValue = "In \(pane), select Fullscreen Window for Safari and allow it to control Safari. Use + if it’s missing."
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                if !NSWorkspace.shared.open(url) {
+                    status.stringValue = "Open System Settings → Privacy & Security → \(pane) and select Fullscreen Window for Safari."
+                }
+            }
         }
         updatePermissionControls()
     }
