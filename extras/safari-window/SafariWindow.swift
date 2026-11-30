@@ -680,8 +680,8 @@ final class SafariView: NSView {
         originalDisplays = activeDisplays()
         status.stringValue = "Creating a temporary display…"
         guard let screen = window.screen ?? NSScreen.main else { throw Failure.message("The viewer display is unavailable.") }
-        let desktopFrame = screen.visibleFrame
-        let viewerSize = viewportSize(desktopFrame.size)
+        let available = screen.visibleFrame.size
+        let viewerSize = CGSize(width: min(1200, available.width), height: min(800, available.height))
         let aspect = viewerSize.width / max(viewerSize.height, 1)
         let fits = size.width <= viewerSize.width && size.height <= viewerSize.height
         let minimumHeight = fits ? viewerSize.height : max(900, size.height + 120, (size.width + 80) / aspect)
@@ -800,7 +800,8 @@ final class SafariView: NSView {
                 if (axValue(target, "AXFullScreen") as? Bool) == true,
                    let position = pointOf(target), let size = sizeOf(target),
                    bounds.contains(CGPoint(x: position.x + size.width / 2, y: position.y + size.height / 2)),
-                   abs(size.width - bounds.width) < 4 {
+                   abs(position.x - bounds.minX) < 4, abs(position.y - bounds.minY) < 4,
+                   abs(size.height - bounds.height) < 4, abs(size.width - bounds.width) < 4 {
                     return true
                 }
                 try await Task.sleep(nanoseconds: 50_000_000)
@@ -877,7 +878,9 @@ final class SafariView: NSView {
         window.styleMask = [.nonactivatingPanel, .closable, .miniaturizable, .resizable]
         updateWindowCorners()
         window.contentMinSize = NSSize(width: 640, height: 480)
-        window.setFrame(desktopFrame, display: true)
+        window.setContentSize(bounds.size)
+        if let preview { window.setFrameTopLeftPoint(NSPoint(x: preview.frame.minX, y: preview.frame.maxY)) }
+        else { window.center() }
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
         active = true; canvas.inputEnabled = true; stopButton.isEnabled = true
         safari.activate(options: [])
@@ -902,6 +905,7 @@ final class SafariView: NSView {
                 guard let self else { return }
                 if NSRunningApplication(processIdentifier: self.canvas.targetPID) == nil { self.stop(); return }
                 self.canvas.refreshInputWindow()
+                if self.active, self.hover?.toolbar == false { self.setToolbarVisible(false) }
                 if let target = self.safariWindow {
                     var role: CFTypeRef?
                     if AXUIElementCopyAttributeValue(target, kAXRoleAttribute as CFString, &role) == .invalidUIElement {

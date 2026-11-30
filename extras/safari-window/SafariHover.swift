@@ -28,7 +28,7 @@ struct HoverIntent {
     private var lastRows: TimeInterval = 0
     private var rowRefresh: Task<Void, Never>?
     private var shown: Int?
-    private var toolbar = false
+    private(set) var toolbar = false
     private var savedLayout: String?
     private var zone: CGFloat = 75
     private var dwell = 0.04
