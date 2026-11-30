@@ -106,7 +106,23 @@ final class SafariView: NSView {
     var targetPID: pid_t = 0
     var targetWindowID: CGWindowID?
     var loggedInputRoutes = Set<CGEventType.RawValue>()
-    var displayBounds = CGRect.zero
+    var displayBounds = CGRect.zero { didSet { updateCrop() } }
+    var chromeBottom: CGFloat = 0
+    var menuHeight: CGFloat = 0
+    var showsToolbar = false
+    var sourceRect: CGRect {
+        let inset = min(chromeBottom, max(0, displayBounds.height - 1))
+        return CGRect(x: displayBounds.minX, y: displayBounds.minY + (showsToolbar ? min(menuHeight, inset) : inset),
+                      width: displayBounds.width, height: displayBounds.height - inset)
+    }
+    func updateCrop() {
+        guard displayBounds.height > 0 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contentsRect = CGRect(x: 0, y: (sourceRect.minY - displayBounds.minY) / displayBounds.height,
+                                     width: 1, height: sourceRect.height / displayBounds.height)
+        CATransaction.commit()
+    }
     var inputEnabled = false
     var buttons = Set<CGMouseButton.RawValue>()
     override var acceptsFirstResponder: Bool { true }
@@ -118,15 +134,15 @@ final class SafariView: NSView {
         super.updateTrackingAreas()
     }
     var imageRect: CGRect {
-        guard displayBounds.width > 0, displayBounds.height > 0 else { return .zero }
-        let scale = min(bounds.width / displayBounds.width, bounds.height / displayBounds.height)
-        let size = CGSize(width: displayBounds.width * scale, height: displayBounds.height * scale)
+        guard sourceRect.width > 0, sourceRect.height > 0 else { return .zero }
+        let scale = min(bounds.width / sourceRect.width, bounds.height / sourceRect.height)
+        let size = CGSize(width: sourceRect.width * scale, height: sourceRect.height * scale)
         return CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
     }
     func mapped(_ point: NSPoint) -> CGPoint {
         let rect = imageRect
-        return CGPoint(x: displayBounds.minX + (point.x - rect.minX) / max(rect.width, 1) * displayBounds.width,
-                       y: displayBounds.minY + (point.y - rect.minY) / max(rect.height, 1) * displayBounds.height)
+        return CGPoint(x: sourceRect.minX + (point.x - rect.minX) / max(rect.width, 1) * sourceRect.width,
+                       y: sourceRect.minY + (point.y - rect.minY) / max(rect.height, 1) * sourceRect.height)
     }
     var pinnedWindow: AXUIElement?
     func refreshInputWindow() {
@@ -350,7 +366,7 @@ final class SafariView: NSView {
     var savedPosition = CGPoint.zero
     var savedSize = CGSize.zero
     var canvasBottom: NSLayoutConstraint!
-    var toolbarChanged = false
+    var savedToolbar: Bool?
     var receivedFrame = false
     var originalDisplays: [CGDirectDisplayID: CGRect] = [:]
     var busy = false
@@ -837,9 +853,12 @@ final class SafariView: NSView {
         }
         diagnostic("fullscreen verified=\(ready) actual=\(String(describing: pointOf(target))) \(String(describing: sizeOf(target)))")
         guard ready else { throw Failure.message("Safari couldn’t switch to full screen. Its window has been restored. Try again with a regular Safari window open.") }
-        if let item = toolbarMenuItem(), let mark = axValue(item, "AXMenuItemMarkChar") as? String, !mark.isEmpty {
-            if AXUIElementPerformAction(item, kAXPressAction as CFString) == .success { toolbarChanged = true }
-        }
+        try axSet(target, "AXMain", kCFBooleanTrue)
+        let hover = SafariHover(window: target, app: app, bounds: bounds)
+        self.hover = hover
+        if let item = toolbarMenuItem() { savedToolbar = toolbarChecked(item) }
+        try hover.setLayout("Compact")
+        setToolbarVisible(true)
         // Once Safari is full screen, shrink the monitor to the actual desktop window size.
         // Safari then lays out the page at that size, rather than scaling a larger desktop.
         if bounds.size != viewerSize { bounds = try await resizeDisplay(to: viewerSize) }
@@ -889,12 +908,13 @@ final class SafariView: NSView {
         preview?.orderOut(nil)
         diagnostic("pinned viewer interactive")
         status.stringValue = "Safari is full screen on the temporary display. Test clicks, scrolling and typing. ⌘. restores Safari. Input forwarding is experimental."
-        let hover = SafariHover(window: target, app: app, bounds: bounds)
-        self.hover = hover
-        hover.onToolbar = { [weak self] visible in self?.setToolbarVisible(visible) }
+        hover.bounds = bounds
+        hover.onToolbar = { [weak self] visible in
+            self?.canvas.showsToolbar = visible
+            self?.canvas.updateCrop()
+        }
         hover.onFailure = { [weak self] message in self?.lastFailure = message; self?.stop() }
-        try hover.setLayout("Compact")
-        setToolbarVisible(false)
+        refreshToolbarCrop()
         pointerDisplayLink = canvas.displayLink(target: self, selector: #selector(displayDidRefresh(_:)))
         pointerDisplayLink?.add(to: .main, forMode: .common)
         if CommandLine.arguments.contains("--verify-session"), !verifiedSession {
@@ -905,7 +925,7 @@ final class SafariView: NSView {
                 guard let self else { return }
                 if NSRunningApplication(processIdentifier: self.canvas.targetPID) == nil { self.stop(); return }
                 self.canvas.refreshInputWindow()
-                if self.active, self.hover?.toolbar == false { self.setToolbarVisible(false) }
+                if self.active { self.refreshToolbarCrop() }
                 if let target = self.safariWindow {
                     var role: CFTypeRef?
                     if AXUIElementCopyAttributeValue(target, kAXRoleAttribute as CFString, &role) == .invalidUIElement {
@@ -963,16 +983,31 @@ final class SafariView: NSView {
         safariApp.flatMap { safariMenuItem($0, menuTitle: "View", itemTitle: "Always Show Toolbar in Full Screen") }
     }
 
+    func toolbarChecked(_ item: AXUIElement) -> Bool? {
+        var mark: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(item, "AXMenuItemMarkChar" as CFString, &mark)
+        guard status == .success || status == .noValue else { return nil }
+        return !((mark as? String) ?? "").isEmpty
+    }
     func setToolbarVisible(_ visible: Bool) {
-        guard let item = toolbarMenuItem() else {
-            diagnostic("viewer toolbar menu item unavailable")
-            return
+        guard let item = toolbarMenuItem(), axValue(item, "AXEnabled") as? Bool == true,
+              let checked = toolbarChecked(item), checked != visible else { return }
+        AXUIElementPerformAction(item, kAXPressAction as CFString)
+    }
+    func refreshToolbarCrop() {
+        guard let target = safariWindow else { return }
+        let children = axValue(target, "AXChildren") as? [AXUIElement] ?? []
+        if let group = children.first(where: { axValue($0, "AXRole") as? String == "AXGroup" &&
+            (axValue($0, "AXChildren") as? [AXUIElement] ?? []).contains { axValue($0, "AXRole") as? String == "AXToolbar" } }),
+           let position = pointOf(group), let size = sizeOf(group), size.height > 0 {
+            canvas.menuHeight = max(0, position.y - canvas.displayBounds.minY)
+            canvas.chromeBottom = max(0, position.y + size.height - canvas.displayBounds.minY)
+        } else if canvas.showsToolbar {
+            try? axSet(target, "AXMain", kCFBooleanTrue)
+            setToolbarVisible(true)
         }
-        let checked = !(axValue(item, "AXMenuItemMarkChar") as? String ?? "").isEmpty
-        if checked != visible {
-            let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
-            diagnostic("viewer toolbar requested visible=\(visible) result=\(result.rawValue)")
-        }
+        canvas.updateCrop()
+        scheduleViewportResize()
     }
     private func updateWindowCorners() {
         let borderless = !window.styleMask.contains(.titled)
@@ -1083,15 +1118,19 @@ final class SafariView: NSView {
         }
         throw Failure.message("The virtual display did not adopt the viewer's resolution.")
     }
-    func windowDidResize(_ notification: Notification) {
-        guard active, !busy, resizeTask == nil, viewportSize(canvas.bounds.size) != canvas.displayBounds.size else { return }
+    private var captureSize: CGSize {
+        CGSize(width: canvas.bounds.width, height: canvas.bounds.height + canvas.chromeBottom)
+    }
+    func windowDidResize(_ notification: Notification) { scheduleViewportResize() }
+    private func scheduleViewportResize() {
+        guard active, !busy, resizeTask == nil, viewportSize(captureSize) != canvas.displayBounds.size else { return }
         resizeTask = Task { @MainActor [self] in
             defer { resizeTask = nil }
             do {
                 try await Task.sleep(nanoseconds: 50_000_000)
                 guard active else { return }
                 hover?.testing = true
-                let bounds = try await resizeDisplay(to: canvas.bounds.size)
+                let bounds = try await resizeDisplay(to: captureSize)
                 let configuration = captureConfiguration(bounds)
                 if let stream { try await stream.updateConfiguration(configuration) }
                 else { try startDisplayCapture(bounds) }
@@ -1099,7 +1138,7 @@ final class SafariView: NSView {
                 canvas.displayBounds = bounds
                 hover?.bounds = bounds; hover?.testing = false
                 // If the user kept resizing while macOS applied the mode, pick up the latest dimensions.
-                DispatchQueue.main.async { [weak self] in self?.windowDidResize(notification) }
+                DispatchQueue.main.async { [weak self] in self?.scheduleViewportResize() }
             } catch is CancellationError {
             } catch {
                 diagnostic("resize error: \(error.localizedDescription)")
@@ -1130,8 +1169,8 @@ final class SafariView: NSView {
         frames.onFrame = nil
         if let stream { try? await stream.stopCapture() }; stream = nil
         if let target = safariWindow {
-            if toolbarChanged, let item = toolbarMenuItem() { AXUIElementPerformAction(item, kAXPressAction as CFString) }
-            toolbarChanged = false
+            if let savedToolbar { setToolbarVisible(savedToolbar) }
+            savedToolbar = nil
             try? axSet(target, "AXFullScreen", kCFBooleanFalse)
             for _ in 0..<60 {
                 if (axValue(target, "AXFullScreen") as? Bool) != true { break }
@@ -1145,6 +1184,7 @@ final class SafariView: NSView {
         safariWindow = nil; safariApp = nil
         display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.layer?.contents = nil
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
+        canvas.chromeBottom = 0; canvas.menuHeight = 0; canvas.showsToolbar = false; canvas.updateCrop()
         canvasBottom.constant = 0
         window.styleMask = [.nonactivatingPanel, .titled, .closable, .miniaturizable]
         updateWindowCorners()

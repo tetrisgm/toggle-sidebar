@@ -81,6 +81,16 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
         require(view.mapped(rect.origin) == CGPoint(x: 3000, y: 0))
         require(view.mapped(CGPoint(x: 600, y: 400)) == CGPoint(x: 3720, y: 450))
         require(view.mapped(CGPoint(x: rect.maxX, y: rect.maxY)) == CGPoint(x: 4440, y: 900))
+        view.displayBounds = CGRect(x: 2560, y: 0, width: 1200, height: 882)
+        view.chromeBottom = 82
+        view.menuHeight = 30
+        for visible in [false, true, false, true] {
+            view.showsToolbar = visible
+            let top: CGFloat = visible ? 30 : 82
+            require(view.imageRect == view.bounds)
+            require(view.mapped(.zero) == CGPoint(x: 2560, y: top))
+            require(view.mapped(CGPoint(x: 1200, y: 800)) == CGPoint(x: 3760, y: top + 800))
+        }
         print("PASS: letterboxing, display offset, corners and centre map correctly")
     }
 } else {
