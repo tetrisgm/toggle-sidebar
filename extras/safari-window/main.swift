@@ -30,7 +30,17 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
             require(delegate.window.styleMask.contains(.titled) == visible, "title bar visibility")
             require(delegate.window.frame == frame && delegate.canvas.bounds.size == viewport, "revealing the title bar resized the viewport")
         }
-        let canvas = delegate.canvas
+        print("PASS: native title bar reveals and hides at a fixed window and viewport size")
+        delegate.permissionTimer?.invalidate()
+        delegate.window.orderOut(nil)
+        print("PASS: setup sections, permission visibility, install gate and draggable app icon")
+    }
+} else if CommandLine.arguments.contains("--self-test-address") {
+    MainActor.assumeIsolated {
+        let canvas = SafariView(frame: CGRect(x: 0, y: 0, width: 1200, height: 800))
+        canvas.displayBounds = CGRect(x: 2560, y: 0, width: 1200, height: 914)
+        canvas.menuHeight = 30
+        canvas.chromeBottom = 114
         let element = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
         let hover = SafariHover(window: element, app: element, bounds: CGRect(x: 0, y: 0, width: 1200, height: 800))
         hover.onToolbar = { canvas.showsToolbar = $0 }
@@ -44,17 +54,13 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
             key(37, "l", .command)
             for depth in [180, 300, 550] {
                 hover.tick(CGPoint(x: 600, y: depth), nearTop: canvas.addressEditing)
-                require(canvas.showsToolbar, "address editing lost toolbar at depth "+String(depth))
+                require(canvas.sourceRect.contains(CGPoint(x: 3160, y: 54)) && canvas.sourceRect.contains(CGPoint(x: 2780, y: 98)), "address editing lost toolbar at depth "+String(depth))
             }
             key(dismissal, "")
             hover.tick(CGPoint(x: 600, y: 550), nearTop: canvas.addressEditing)
-            require(!canvas.showsToolbar, "dismissed address field kept toolbar visible")
+            require(canvas.sourceRect.minY == canvas.displayBounds.minY + canvas.chromeBottom, "dismissed address field kept toolbar visible")
         }
         print("PASS: Command-L holds the toolbar through deep pointer movement until Escape or Return")
-        print("PASS: native title bar reveals and hides at a fixed window and viewport size")
-        delegate.permissionTimer?.invalidate()
-        delegate.window.orderOut(nil)
-        print("PASS: setup sections, permission visibility, install gate and draggable app icon")
     }
 } else if CommandLine.arguments.contains("--self-test-hover") {
     var intent = HoverIntent()

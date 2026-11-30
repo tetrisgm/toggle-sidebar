@@ -56,9 +56,9 @@ be completed for public distribution; packaging alone does not make it Gatekeepe
 3. Setup continues after both approvals. If macOS requires a relaunch, quit and reopen Safari Window, then click **Pin Safari in Fullscreen Window**.
 4. The viewer becomes borderless. Test clicking, typing, scrolling, and moving toward the top edge.
 5. The viewer includes native hover controls: the left edge reveals expanded Vertical tabs; moving right or leaving
-   returns to Compact. It reads Safari’s reveal zone, delay and movement tolerance from `~/.config/edge-sidebar.json`
+   returns to Separate. It reads Safari’s reveal zone, delay and movement tolerance from `~/.config/edge-sidebar.json`
    (current defaults: 75 px, 40 ms and 8 px). The leftmost 160 px of a tab row switches tabs using Accessibility.
-   Within 52 points of the top, the viewer reveals its window controls and Safari’s native compact tab and address bar.
+   Within 52 points of the top, the viewer reveals its window controls and Safari’s native tab row and address field.
    Moving below the controls or leaving the window hides both. The viewer crops the captured display and maps pointer input to the same region.
 6. **Command–Option–drag** moves the viewer. Resize using its edges; Safari’s logical viewport follows the viewer so pages reflow at normal size.
 7. **Command–period** restores Safari and the setup controls. **Command–Q** restores Safari and quits.
@@ -110,6 +110,7 @@ Use the executable inside a built app:
 ```sh
 "/Applications/Fullscreen Window for Safari.app/Contents/MacOS/SafariWindow" --self-test-onboarding
 "/Applications/Fullscreen Window for Safari.app/Contents/MacOS/SafariWindow" --self-test-hover
+"/Applications/Fullscreen Window for Safari.app/Contents/MacOS/SafariWindow" --self-test-address
 "/Applications/Fullscreen Window for Safari.app/Contents/MacOS/SafariWindow" --self-test-mapping
 "/Applications/Fullscreen Window for Safari.app/Contents/MacOS/SafariWindow" --self-test-display
 ```
@@ -127,5 +128,5 @@ open "/Applications/Fullscreen Window for Safari.app" --args --verify-session
 ```
 
 After capture starts, the check expands the tab column, selects a different tab, restores the original selection,
-and checks that Compact removes the column. Results go to the diagnostic log. It does not prove physical pointer
+and checks that Separate removes the column. Results go to the diagnostic log. It does not prove physical pointer
 or gesture behavior. A failed developer check exits with an error rather than deliberately opening a crash report.

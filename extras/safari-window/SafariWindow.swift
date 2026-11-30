@@ -879,7 +879,7 @@ final class SafariView: NSView {
         let hover = SafariHover(window: target, app: app, bounds: bounds)
         self.hover = hover
         if let item = toolbarMenuItem() { savedToolbar = toolbarChecked(item) }
-        try hover.setLayout("Compact")
+        try hover.setLayout("Separate")
         setToolbarVisible(true)
         // Once Safari is full screen, shrink the monitor to the actual desktop window size.
         // Safari then lays out the page at that size, rather than scaling a larger desktop.
@@ -934,6 +934,7 @@ final class SafariView: NSView {
         hover.onToolbar = { [weak self] visible in
             self?.canvas.showsToolbar = visible
             self?.canvas.updateCrop()
+            if visible { self?.refreshToolbarCrop() }
         }
         hover.onFailure = { [weak self] message in self?.lastFailure = message; self?.stop() }
         refreshToolbarCrop()
@@ -1044,6 +1045,11 @@ final class SafariView: NSView {
     }
     func refreshToolbarCrop() {
         guard let target = safariWindow else { return }
+        // Safari may retain the AX toolbar group while its fullscreen toolbar
+        // is hidden, particularly after changing layouts or resizing the display.
+        if canvas.showsToolbar, axValue(target, "AXMain") as? Bool == true {
+            setToolbarVisible(true)
+        }
         let children = axValue(target, "AXChildren") as? [AXUIElement] ?? []
         if let group = children.first(where: { axValue($0, "AXRole") as? String == "AXGroup" &&
             (axValue($0, "AXChildren") as? [AXUIElement] ?? []).contains { axValue($0, "AXRole") as? String == "AXToolbar" } }),
@@ -1051,9 +1057,6 @@ final class SafariView: NSView {
             canvas.menuHeight = max(0, position.y - canvas.displayBounds.minY)
             canvas.chromeBottom = max(0, position.y + size.height - canvas.displayBounds.minY)
             if chromeAllowance == 0 { chromeAllowance = canvas.chromeBottom }
-        } else if canvas.showsToolbar {
-            try? axSet(target, "AXMain", kCFBooleanTrue)
-            setToolbarVisible(true)
         }
         canvas.updateCrop()
         scheduleViewportResize()

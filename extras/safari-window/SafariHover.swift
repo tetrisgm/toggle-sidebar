@@ -196,7 +196,7 @@ struct HoverIntent {
                     if !show, let (_, splitter) = tabParts(), let width = axValue(splitter, "AXValue") as? Double, width > 80 {
                         try? String(Int(width)).write(to: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/safari-tabcol-width"), atomically: true, encoding: .utf8)
                     }
-                    try setLayout(show ? "Vertical" : "Compact")
+                    try setLayout(show ? "Vertical" : "Separate")
                     if show {
                         let widthFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/safari-tabcol-width")
                         let width = max(120, Int((try? String(contentsOf: widthFile, encoding: .utf8)) ?? "240") ?? 240)
@@ -239,8 +239,8 @@ struct HoverIntent {
         guard selected else { throw Failure.message("Safari did not acknowledge Accessibility tab selection.") }
         diagnostic("PASS viewer hover: expanded \(rows.count) rows and selected tab \(target + 1)")
         request(false); try await settle()
-        guard tabParts() == nil else { throw Failure.message("Compact left the vertical column present.") }
-        diagnostic("PASS viewer hover: Compact removed the vertical column")
+        guard tabParts() == nil else { throw Failure.message("Separate left the vertical column present.") }
+        diagnostic("PASS viewer hover: Separate removed the vertical column")
     }
     func stop() {
         rowRefresh?.cancel(); rowRefresh = nil
