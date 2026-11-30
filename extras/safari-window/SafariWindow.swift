@@ -2,6 +2,7 @@ import Cocoa
 import ScreenCaptureKit
 import CoreMedia
 import CoreVideo
+import AVFoundation
 
 let diagnosticURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/safari-window.log")
 func diagnostic(_ text: String) {
@@ -50,30 +51,46 @@ func sizeOf(_ e: AXUIElement) -> CGSize? {
 
 // The stream renders on its own queue; only layer assignment goes to the main queue.
 final class Frames: NSObject, SCStreamOutput {
-    weak var view: SafariView?
+    var renderer: AVSampleBufferVideoRenderer?
     var onFrame: (() -> Void)?
     private var samples = 0
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
         samples += 1
         if samples <= 3 { diagnostic("sample \(samples) valid=\(buffer.isValid) image=\(buffer.imageBuffer != nil)") }
-        guard type == .screen, buffer.isValid, let pixel = buffer.imageBuffer else { return }
+        guard type == .screen, buffer.isValid, buffer.imageBuffer != nil else { return }
         let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]]
         guard attachments?.first?[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
-        let image = CIImage(cvPixelBuffer: pixel)
-        guard let cg = context.createCGImage(image, from: image.extent) else { return }
-        DispatchQueue.main.async { [weak self] in
-            self?.view?.layer?.contents = cg
-            self?.onFrame?()
+        guard let renderer, renderer.isReadyForMoreMediaData else { return }
+        renderer.enqueue(buffer)
+        if onFrame != nil {
+            DispatchQueue.main.async { [weak self] in
+                self?.onFrame?()
+            }
         }
     }
-    private let context = CIContext(options: [.cacheIntermediates: false])
 }
 
 final class ViewerWindow: NSWindow {
+    var closePinnedTab: (() -> Bool)?
+    func handleCloseShortcut(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "w",
+           closePinnedTab?() == true { return true }
+        return false
+    }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        handleCloseShortcut(event) || super.performKeyEquivalent(with: event)
+    }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 }
 final class SafariView: NSView {
+    override func makeBackingLayer() -> CALayer {
+        let video = AVSampleBufferDisplayLayer()
+        video.videoGravity = .resizeAspect
+        return video
+    }
+    var videoRenderer: AVSampleBufferVideoRenderer? { (layer as? AVSampleBufferDisplayLayer)?.sampleBufferRenderer }
     var targetPID: pid_t = 0
     var targetWindowID: CGWindowID?
     var loggedInputRoutes = Set<CGEventType.RawValue>()
@@ -203,7 +220,9 @@ final class SafariView: NSView {
         guard imageRect.contains(local) else { return }
         postPointerEvent(cg, at: mapped(local))
     }
-    override func keyDown(with e: NSEvent) { forwardKey(e) }
+    override func keyDown(with e: NSEvent) {
+        if (window as? ViewerWindow)?.handleCloseShortcut(e) != true { forwardKey(e) }
+    }
     override func keyUp(with e: NSEvent) { forwardKey(e) }
     override func flagsChanged(with e: NSEvent) { forwardKey(e) }
     func forwardKey(_ e: NSEvent) {
@@ -241,7 +260,7 @@ final class SafariView: NSView {
 }
 
 @MainActor final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, SCStreamDelegate {
-    var window: NSWindow!
+    var window: ViewerWindow!
     var controls: NSStackView!
     var screenPermission: NSButton!
     var accessibilityPermission: NSButton!
@@ -389,9 +408,12 @@ final class SafariView: NSView {
             canvas.topAnchor.constraint(equalTo: content.topAnchor),
             canvasBottom
         ])
+        window.closePinnedTab = { [weak self] in self?.closePinnedTab() ?? false }
         let menu = NSMenu()
         let item = NSMenuItem(); menu.addItem(item)
         let appMenu = NSMenu(); item.submenu = appMenu
+        let close = NSMenuItem(title: "Close Safari Tab", action: #selector(closeTabFromMenu), keyEquivalent: "w")
+        close.target = self; appMenu.addItem(close)
         let restore = NSMenuItem(title: "Restore Safari", action: #selector(stop), keyEquivalent: "."); restore.target = self; appMenu.addItem(restore)
         appMenu.addItem(.separator())
         appMenu.addItem(NSMenuItem(title: "Quit Safari Window", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
@@ -683,7 +705,7 @@ final class SafariView: NSView {
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         configuration.queueDepth = 3; configuration.showsCursor = false
         let stream = SCStream(filter: SCContentFilter(display: source, excludingWindows: []), configuration: configuration, delegate: self)
-        self.stream = stream; frames.view = canvas
+        self.stream = stream; frames.renderer = canvas.videoRenderer
         receivedFrame = false
         frames.onFrame = { [weak self] in self?.receivedFrame = true }
         try stream.addStreamOutput(frames, type: .screen, sampleHandlerQueue: frameQueue)
@@ -713,7 +735,7 @@ final class SafariView: NSView {
         hover.onToolbar = { [weak self] visible in self?.setToolbarVisible(visible) }
         hover.onFailure = { [weak self] message in self?.lastFailure = message; self?.stop() }
         try hover.setLayout("Compact")
-        hoverTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 120, repeats: true) { [weak self] _ in
+        hoverTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.hoverTick() }
         }
         if CommandLine.arguments.contains("--verify-session"), !verifiedSession {
@@ -733,6 +755,36 @@ final class SafariView: NSView {
             }
         }
     }
+    @objc func closeTabFromMenu() { _ = closePinnedTab() }
+
+    func closePinnedTab() -> Bool {
+        guard active else { return false }
+        canvas.refreshInputWindow()
+        guard let id = canvas.targetWindowID else { NSSound.beep(); return true }
+        // Safari's fullscreen File menu can map Command-W to Close Window.
+        // Address the tab object explicitly and never substitute the front window.
+        let script = NSAppleScript(source: """
+            tell application id "com.apple.Safari"
+                set pinnedWindow to window id \(id)
+                if (count of tabs of pinnedWindow) > 1 then
+                    close current tab of pinnedWindow
+                end if
+            end tell
+            """)
+        var error: NSDictionary?
+        script?.executeAndReturnError(&error)
+        if let error {
+            diagnostic("Safari close tab failed code=\(error[NSAppleScript.errorNumber] ?? 0)")
+            let alert = NSAlert()
+            alert.messageText = "Safari couldn’t close this tab."
+            alert.informativeText = (error[NSAppleScript.errorNumber] as? Int) == -1743
+                ? "Allow Fullscreen Window for Safari to control Safari in System Settings → Privacy & Security → Automation."
+                : "The pinned Safari window is unavailable."
+            if window.attachedSheet == nil { alert.beginSheetModal(for: window) }
+        }
+        return true
+    }
+
     func toolbarMenuItem() -> AXUIElement? {
         guard let app = safariApp, let rawBar = axValue(app, "AXMenuBar") else { return nil }
         let bar = rawBar as! AXUIElement
@@ -782,17 +834,8 @@ final class SafariView: NSView {
         }
         let now = ProcessInfo.processInfo.systemUptime
         if now - lastHitCheck > 0.04 {
-            lastHitCheck = now; viewerHit = false
-            if let pointer = CGEvent(source: nil)?.location,
-               let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
-                for w in list where (w[kCGWindowLayer as String] as? Int) == 0 && (w[kCGWindowAlpha as String] as? Double ?? 1) > 0 {
-                    guard let info = w[kCGWindowBounds as String] as? [String: CGFloat],
-                          let x = info["X"], let y = info["Y"], let width = info["Width"], let height = info["Height"],
-                          CGRect(x: x, y: y, width: width, height: height).contains(pointer) else { continue }
-                    viewerHit = (w[kCGWindowNumber as String] as? Int) == window.windowNumber
-                    break
-                }
-            }
+            lastHitCheck = now
+            viewerHit = NSWindow.windowNumber(at: mouse, belowWindowWithWindowNumber: 0) == window.windowNumber
         }
         if NSEvent.pressedMouseButtons == 0 {
             let distance = window.frame.maxY - mouse.y
@@ -901,7 +944,7 @@ final class SafariView: NSView {
             try? axSet(target, "AXPosition", positionValue(savedPosition))
         }
         safariWindow = nil; safariApp = nil
-        display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.layer?.contents = nil
+        display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.videoRenderer?.flush(removingDisplayedImage: true, completionHandler: nil)
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
         canvasBottom.constant = 0
         window.styleMask = [.titled, .closable, .miniaturizable]

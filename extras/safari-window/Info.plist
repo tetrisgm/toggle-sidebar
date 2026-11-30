@@ -24,6 +24,8 @@
 	<string>6.0</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Close the selected tab in your pinned Safari window when you press Command-W.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Show Safari running on a temporary virtual display inside this desktop window.</string>
 </dict>
