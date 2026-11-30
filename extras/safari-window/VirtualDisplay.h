@@ -1,5 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
+// CoreGraphics window-relative coordinates for process-targeted events.
+extern void CGEventSetWindowLocation(CGEventRef event, CGPoint point);
 @interface SidebarVirtualDisplay : NSObject
 @property(nonatomic, readonly) CGDirectDisplayID displayID;
 - (BOOL)resizeToWidth:(unsigned int)width height:(unsigned int)height;
