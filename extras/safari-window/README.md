@@ -20,9 +20,7 @@ The builder refuses to overwrite an existing app. Supply a new output path for a
 extras/safari-window/build.sh "/tmp/Safari Window.app"
 ```
 
-The builder uses an existing Developer ID Application identity when exactly one is available,
-otherwise it falls back to ad hoc signing. Set `SAFARI_WINDOW_SIGN_IDENTITY` to choose an identity.
-Keep the signing identity stable to retain macOS permission approvals across builds.
+The builder signs with `Developer ID Application: Ramine Darabiha (52WM463HR2)` from the login keychain.
 The signed prototype uses bundle identifier `local.toggle-sidebar.safari-viewer`; the earlier ad hoc
 test identifier is retired because macOS retained stale signing requirements for it. This is a local
 build, not a notarized release.
