@@ -122,7 +122,7 @@ func refreshRows() {
 func startScrub() {
   scrub = Scrub()
   try? FileManager.default.removeItem(atPath: geometryPath)
-  DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { if scrub != nil { refreshRows() } }      // after the column has expanded
+  // The expand action publishes fresh geometry as soon as the column is ready.
 }
 func scrubTick(_ p: CGPoint) {
   loadRows() // BTT writes asynchronously; URL completion does not mean geometry is ready.
@@ -162,7 +162,7 @@ Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
   if var r = revealed {
     if let h = hit, h.id == r.hit.id { r.hit = h }
     let rect = r.hit.rect
-    if hit?.pid == r.hit.pid && rect.contains(p) && p.x <= rect.minX + keep { r.outSince = nil; revealed = r; if r.rule.scrub { scrubTick(p) }; return }
+    if hit?.pid == r.hit.pid && rect.contains(p) && p.x <= rect.minX + keep { r.outSince = nil; revealed = r; return }
     if r.outSince == nil { r.outSince = Date(); revealed = r; if r.rule.hideDelay > 0 { return } }
     if Date().timeIntervalSince(r.outSince!) >= r.rule.hideDelay { revealed = nil; if r.rule.scrub { endScrub() }; note("hide \(r.hit.bundle) pointer x=\(Int(p.x)) over \(hit?.bundle ?? "nothing")"); send(r.rule.hide, to: r.hit.pid, activate: r.rule.activate) }
     return
@@ -195,5 +195,10 @@ Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
   }
   seen = now
   for (pid, r) in fire { DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { if revealed == nil { send(r.hide, to: pid, activate: r.activate) } } }
+}
+// Fast row hit testing while scrubbing, without repeating the full window-list scan.
+Timer.scheduledTimer(withTimeInterval: 1.0 / 120, repeats: true) { _ in
+  guard scrub != nil, let p = CGEvent(source: nil)?.location else { return }
+  scrubTick(p)
 }
 RunLoop.main.run()
