@@ -12,13 +12,12 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
         let delegate = App()
         app.setActivationPolicy(.regular)
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
-        require(delegate.controls.arrangedSubviews.count == 6, "setup sections missing")
         require(delegate.screenPermission.isHidden == (delegate.screenAccessConfirmed || CGPreflightScreenCaptureAccess()), "screen permission state mismatch")
         require(delegate.accessibilityPermission.isHidden == AXIsProcessTrusted(), "accessibility state mismatch")
-        require(delegate.startButton.isEnabled == delegate.installed, "install location gate mismatch")
-        require(delegate.canvasTop.constant == 300, "setup layout inset mismatch")
-        let iconRow = delegate.controls.arrangedSubviews[4] as! NSStackView
-        require(iconRow.arrangedSubviews.first is AppIconDragView, "draggable bundle icon missing")
+        let ready = delegate.installed && delegate.screenPermission.isHidden && delegate.accessibilityPermission.isHidden
+        require(delegate.startButton.isEnabled == ready && delegate.startButton.isHidden == !ready, "start action should require permissions and installation")
+        require(delegate.canvas.isHidden && delegate.window.contentView?.bounds.size == delegate.setupSize, "setup should open without the browsing canvas")
+        require((delegate.dragHelp as? NSStackView)?.arrangedSubviews.first is AppIconDragView, "draggable bundle icon missing")
         delegate.permissionTimer?.invalidate()
         delegate.window.orderOut(nil)
         print("PASS: setup sections, permission visibility, install gate and draggable app icon")

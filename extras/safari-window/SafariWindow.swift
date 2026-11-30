@@ -176,7 +176,9 @@ final class SafariView: NSView {
         let path = Bundle.main.bundleURL.resolvingSymlinksInPath().path
         return path.hasPrefix("/Applications/") || path.hasPrefix(NSHomeDirectory() + "/Applications/")
     }
-    var canvasTop: NSLayoutConstraint!
+    var permissionRows: NSStackView!
+    var dragHelp: NSView!
+    let setupSize = NSSize(width: 540, height: 440)
     var startTask: Task<Void, Never>?
     var resizeTask: Task<Void, Never>?
     var signalSources: [DispatchSourceSignal] = []
@@ -209,9 +211,9 @@ final class SafariView: NSView {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         diagnostic("launched; screen=\(CGPreflightScreenCaptureAccess()) accessibility=\(AXIsProcessTrusted())")
-        window = ViewerWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Safari Window — Prototype"
-        window.minSize = NSSize(width: 640, height: 480)
+        window = ViewerWindow(contentRect: NSRect(x: 0, y: 0, width: setupSize.width, height: setupSize.height), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        window.title = "Safari Window"
+        window.contentMinSize = setupSize
         window.delegate = self
         window.acceptsMouseMovedEvents = true
         window.isReleasedWhenClosed = false
@@ -221,32 +223,89 @@ final class SafariView: NSView {
         accessibilityPermission = NSButton(title: "Enable Accessibility", target: self, action: #selector(requestAccessibilityPermission))
         startButton.target = self; startButton.action = #selector(start)
         stopButton.target = self; stopButton.action = #selector(stop); stopButton.isEnabled = false
-        let heading = NSTextField(labelWithString: "Set up Safari Window")
-        heading.font = .systemFont(ofSize: 22, weight: .semibold)
-        let explanation = NSTextField(wrappingLabelWithString: "Two permissions let Safari appear here and respond to your mouse and keyboard. Approve each request in macOS; setup continues when both are ready.")
-        explanation.maximumNumberOfLines = 2
-        let icon = AppIconDragView(frame: NSRect(x: 0, y: 0, width: 48, height: 48))
+        let emblem = NSImageView(image: NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)!)
+        emblem.symbolConfiguration = .init(pointSize: 38, weight: .regular)
+        emblem.contentTintColor = .controlAccentColor
+        let heading = NSTextField(labelWithString: "Welcome to Safari Window")
+        heading.font = .systemFont(ofSize: 26, weight: .semibold)
+        let explanation = NSTextField(labelWithString: "Use Safari full screen inside a window on your desktop.")
+        explanation.textColor = .secondaryLabelColor
+
+        func permissionRow(_ title: String, detail: String, symbol: String, button: NSButton) -> NSStackView {
+            let glyph = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!)
+            glyph.symbolConfiguration = .init(pointSize: 21, weight: .medium)
+            glyph.contentTintColor = .controlAccentColor
+            glyph.widthAnchor.constraint(equalToConstant: 30).isActive = true
+            let name = NSTextField(labelWithString: title)
+            name.font = .systemFont(ofSize: 13, weight: .semibold)
+            let subtitle = NSTextField(labelWithString: detail)
+            subtitle.textColor = .secondaryLabelColor
+            let labels = NSStackView(views: [name, subtitle])
+            labels.orientation = .vertical
+            labels.alignment = .leading
+            labels.spacing = 3
+            let spacer = NSView()
+            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            let row = NSStackView(views: [glyph, labels, spacer, button])
+            row.spacing = 12
+            row.alignment = .centerY
+            return row
+        }
+        let screenRow = permissionRow("Screen Recording", detail: "Show Safari inside this window.", symbol: "record.circle", button: screenPermission)
+        let axRow = permissionRow("Accessibility", detail: "Send input to Safari and restore its window.", symbol: "accessibility", button: accessibilityPermission)
+        permissionRows = NSStackView(views: [screenRow, axRow])
+        permissionRows.orientation = .vertical
+        permissionRows.alignment = .leading
+        for row in [screenRow, axRow] {
+            row.widthAnchor.constraint(equalTo: permissionRows.widthAnchor, constant: -28).isActive = true
+        }
+        permissionRows.spacing = 14
+        permissionRows.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+        permissionRows.wantsLayer = true
+        permissionRows.layer?.cornerRadius = 14
+        permissionRows.layer?.borderWidth = 1
+        permissionRows.layer?.borderColor = NSColor.separatorColor.cgColor
+
+        let icon = AppIconDragView(frame: NSRect(x: 0, y: 0, width: 32, height: 32))
         icon.image = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
-        icon.toolTip = "Drag this app icon into the permission list in System Settings, or use its + button."
-        icon.widthAnchor.constraint(equalToConstant: 48).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: 48).isActive = true
-        let dragHint = NSTextField(wrappingLabelWithString: "App missing from Settings? Drag this icon into its list, or click + and select Safari Window in Applications.")
-        let iconRow = NSStackView(views: [icon, dragHint]); iconRow.spacing = 12
-        let actions = NSStackView(views: [startButton, stopButton]); actions.spacing = 12
-        controls = NSStackView(views: [heading, explanation, screenPermission!, accessibilityPermission!, iconRow, actions])
-        controls.orientation = .vertical; controls.alignment = .leading; controls.spacing = 10
-        screenPermission.toolTip = "Show Safari's temporary display inside this window."
-        accessibilityPermission.toolTip = "Move and restore Safari and control its tabs and toolbar."
-        status.stringValue = "Open a normal Safari window before continuing. ⌘. restores Safari; ⌘Q quits."
+        icon.toolTip = "Drag Safari Window into System Settings."
+        icon.widthAnchor.constraint(equalToConstant: 32).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        let dragHint = NSTextField(labelWithString: "App missing in Settings? Drag this icon into the list or click +.")
+        dragHint.font = .systemFont(ofSize: 11)
+        dragHint.textColor = .secondaryLabelColor
+        dragHelp = NSStackView(views: [icon, dragHint])
+        startButton.bezelStyle = .rounded
+        startButton.controlSize = .large
+        startButton.keyEquivalent = "\r"
+
+        status.stringValue = "Open a Safari window to get started."
         status.maximumNumberOfLines = 3
-        canvas.wantsLayer = true; canvas.layer?.backgroundColor = NSColor.black.cgColor
+        status.alignment = .center
+        status.textColor = .secondaryLabelColor
+        controls = NSStackView(views: [emblem, heading, explanation, permissionRows, dragHelp, status, startButton])
+        controls.orientation = .vertical
+        controls.alignment = .centerX
+        controls.spacing = 10
+        controls.setCustomSpacing(22, after: explanation)
+        canvas.wantsLayer = true
+        canvas.layer?.backgroundColor = NSColor.black.cgColor
         canvas.layer?.contentsGravity = .resizeAspect
-        canvasTop = canvas.topAnchor.constraint(equalTo: content.topAnchor, constant: 300)
-        for view in [controls!, status, canvas] { view.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(view) }
+        canvas.isHidden = true
+        for view in [controls!, canvas] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(view)
+        }
         NSLayoutConstraint.activate([
-            controls.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20), controls.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20), controls.topAnchor.constraint(equalTo: content.topAnchor, constant: 16),
-            status.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20), status.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20), status.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 10),
-            canvas.leadingAnchor.constraint(equalTo: content.leadingAnchor), canvas.trailingAnchor.constraint(equalTo: content.trailingAnchor), canvasTop, canvas.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+            controls.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            controls.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            controls.widthAnchor.constraint(equalToConstant: 480),
+            permissionRows.widthAnchor.constraint(equalTo: controls.widthAnchor),
+            status.widthAnchor.constraint(equalTo: controls.widthAnchor),
+            canvas.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            canvas.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            canvas.topAnchor.constraint(equalTo: content.topAnchor),
+            canvas.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
         let menu = NSMenu()
         let item = NSMenuItem(); menu.addItem(item)
@@ -275,7 +334,14 @@ final class SafariView: NSView {
         accessibilityPermission.isHidden = AXIsProcessTrusted()
         screenPermission.isEnabled = installed && !permissionRequestRunning
         accessibilityPermission.isEnabled = installed
-        startButton.isEnabled = installed && !busy && !active
+        for (row, button) in zip(permissionRows.arrangedSubviews, [screenPermission!, accessibilityPermission!]) {
+            row.isHidden = button.isHidden
+        }
+        let ready = screenPermission.isHidden && accessibilityPermission.isHidden
+        permissionRows.isHidden = ready || !installed
+        dragHelp.isHidden = ready || !installed
+        startButton.isHidden = !ready || !installed
+        startButton.isEnabled = installed && ready && !busy && !active
         if !installed {
             status.stringValue = "Install first: drag Safari Window into Applications, then open that copy. Permissions are requested from the installed app."
         }
@@ -332,11 +398,16 @@ final class SafariView: NSView {
             return
         }
         busy = true; startButton.isEnabled = false
+        status.stringValue = "Opening Safari Window…"
         startTask = Task { @MainActor in
             do { try await setup() }
             catch { diagnostic("startup error: \(error.localizedDescription)"); await restore(); status.stringValue = error.localizedDescription }
             busy = false; startButton.isEnabled = !active
         }
+    }
+    var desiredViewerSize: CGSize {
+        let available = window.screen?.visibleFrame.size ?? CGSize(width: 1200, height: 800)
+        return CGSize(width: min(1200, available.width), height: min(800, available.height))
     }
     func setup() async throws {
         // Ask the capture API before moving Safari or creating any display.
@@ -378,7 +449,7 @@ final class SafariView: NSView {
         diagnostic("starting; original Safari frame=\(pos) \(size)")
         originalDisplays = activeDisplays()
         status.stringValue = "Creating a temporary display…"
-        let viewerSize = window.contentView!.bounds.size
+        let viewerSize = desiredViewerSize
         let aspect = viewerSize.width / max(viewerSize.height, 1)
         let minimumHeight = max(900, size.height + 120, (size.width + 80) / aspect)
         let virtualWidth = UInt32(ceil(minimumHeight * aspect / 2) * 2)
@@ -445,7 +516,7 @@ final class SafariView: NSView {
         }
         // Once Safari is full screen, shrink the monitor to the actual desktop window size.
         // Safari then lays out the page at that size, rather than scaling a larger desktop.
-        bounds = try await resizeDisplay(to: window.contentView!.bounds.size)
+        bounds = try await resizeDisplay(to: desiredViewerSize)
         canvas.displayBounds = bounds
         try Task.checkCancellation()
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
@@ -469,7 +540,11 @@ final class SafariView: NSView {
         guard receivedFrame else { throw Failure.message("Screen capture started but delivered no usable frame. Safari has been restored; see ~/Library/Logs/safari-window.log.") }
         diagnostic("first frame rendered")
         try Task.checkCancellation()
-        controls.isHidden = true; status.isHidden = true; canvasTop.constant = 0
+        controls.isHidden = true
+        canvas.isHidden = false
+        window.contentMinSize = NSSize(width: 640, height: 480)
+        window.setContentSize(desiredViewerSize)
+        window.center()
         window.styleMask = [.borderless, .resizable]
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
         active = true; canvas.inputEnabled = true; stopButton.isEnabled = true
@@ -628,8 +703,13 @@ final class SafariView: NSView {
         safariWindow = nil; safariApp = nil
         display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.layer?.contents = nil
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        controls.isHidden = false; status.isHidden = false; canvasTop.constant = 300
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.contentMinSize = setupSize
+        window.setContentSize(setupSize)
+        window.center()
+        canvas.isHidden = true
+        controls.isHidden = false
+        updatePermissionControls()
     }
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
         DispatchQueue.main.async { [weak self] in
