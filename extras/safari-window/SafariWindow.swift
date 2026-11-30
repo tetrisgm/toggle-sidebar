@@ -906,6 +906,7 @@ final class SafariView: NSView {
                 guard let self else { return }
                 if NSRunningApplication(processIdentifier: self.canvas.targetPID) == nil { self.stop(); return }
                 self.canvas.refreshInputWindow()
+                self.refreshAddress()
                 if let target = self.safariWindow {
                     var role: CFTypeRef?
                     if AXUIElementCopyAttributeValue(target, kAXRoleAttribute as CFString, &role) == .invalidUIElement {
@@ -986,12 +987,75 @@ final class SafariView: NSView {
         }
         window.invalidateShadow()
     }
+    private let addressField = NSTextField()
+    private var addressAccessory: NSTitlebarAccessoryViewController?
+
+    private func showAddress() {
+        guard addressAccessory == nil else { return }
+        let accessory = NSTitlebarAccessoryViewController()
+        addressField.frame = NSRect(x: 0, y: 0, width: min(440, window.frame.width * 0.45), height: 24)
+        addressField.placeholderString = "Search or enter address"
+        addressField.setAccessibilityLabel("Safari address")
+        addressField.bezelStyle = .roundedBezel
+        addressField.target = self
+        addressField.action = #selector(submitAddress)
+        accessory.view = addressField
+        accessory.layoutAttribute = .right
+        window.addTitlebarAccessoryViewController(accessory)
+        addressAccessory = accessory
+        refreshAddress()
+    }
+    private func refreshAddress() {
+        guard addressAccessory != nil, addressField.currentEditor() == nil,
+              let id = canvas.targetWindowID else { return }
+        let script = NSAppleScript(source: "with timeout of 1 seconds\ntell application id \"com.apple.Safari\" to get URL of current tab of window id \(id)\nend timeout")
+        addressField.stringValue = script?.executeAndReturnError(nil).stringValue ?? ""
+    }
+    private func hideAddress() {
+        if let accessory = addressAccessory,
+           let index = window.titlebarAccessoryViewControllers.firstIndex(of: accessory) {
+            window.removeTitlebarAccessoryViewController(at: index)
+        }
+        addressAccessory = nil
+        addressField.stringValue = ""
+    }
+    @objc private func submitAddress() {
+        guard let id = canvas.targetWindowID else { return }
+        let text = addressField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let url = URLComponents(string: text)
+        let isURL = ["http", "https"].contains(url?.scheme?.lowercased() ?? "")
+        let bareHost = !text.contains(where: { $0.isWhitespace }) &&
+            (URLComponents(string: "https://" + text)?.host.map { $0.contains(".") || $0 == "localhost" } ?? false)
+        let navigate = isURL || bareHost
+        let operation = navigate ? "set URL of current tab of w to inputText" : "search the web in current tab of w for inputText"
+        let script = NSAppleScript(source: """
+            on run argv
+                set inputText to item 1 of argv
+                tell application id "com.apple.Safari"
+                    set w to window id \(id)
+                    \(operation)
+                end tell
+            end run
+            """)
+        let event = NSAppleEventDescriptor(eventClass: UInt32(kCoreEventClass), eventID: UInt32(kAEOpenApplication),
+            targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+        let args = NSAppleEventDescriptor.list()
+        args.insert(NSAppleEventDescriptor(string: bareHost && !isURL ? "https://" + text : text), at: 1)
+        event.setParam(args, forKeyword: keyDirectObject)
+        var error: NSDictionary?
+        script?.executeAppleEvent(event, error: &error)
+        if error != nil { NSSound.beep(); return }
+        window.makeFirstResponder(canvas)
+    }
     func setViewerTitleBarVisible(_ visible: Bool) {
         guard window.styleMask.contains(.titled) != visible else { return }
         let frame = window.frame
         if visible {
             window.styleMask.insert(.titled)
+            showAddress()
         } else {
+            hideAddress()
             window.styleMask.remove(.titled)
         }
         updateWindowCorners()
@@ -1008,7 +1072,7 @@ final class SafariView: NSView {
         guard active, let hover, window.isVisible, !window.isMiniaturized else { return }
         let mouse = NSEvent.mouseLocation
         guard window.frame.contains(mouse) else {
-            if NSEvent.pressedMouseButtons == 0 { setViewerTitleBarVisible(false) }
+            if NSEvent.pressedMouseButtons == 0, addressField.currentEditor() == nil { setViewerTitleBarVisible(false) }
             hover.tick(nil)
             return
         }
@@ -1020,7 +1084,7 @@ final class SafariView: NSView {
         if NSEvent.pressedMouseButtons == 0 {
             let distance = window.frame.maxY - mouse.y
             let threshold: CGFloat = window.styleMask.contains(.titled) ? canvasBottom.constant + 110 : 52
-            let nearTop = viewerHit && distance <= threshold
+            let nearTop = (viewerHit && distance <= threshold) || addressField.currentEditor() != nil
             setViewerTitleBarVisible(nearTop)
             let local = canvas.convert(window.convertPoint(fromScreen: mouse), from: nil)
             let point: CGPoint?
@@ -1118,6 +1182,7 @@ final class SafariView: NSView {
         }
     }
     func restore() async {
+        hideAddress()
         active = false
         resizeTask?.cancel(); resizeTask = nil
         pointerDisplayLink?.invalidate(); pointerDisplayLink = nil
