@@ -969,6 +969,7 @@ final class SafariView: NSView {
     }
     private func captureConfiguration(_ bounds: CGRect) -> SCStreamConfiguration {
         let configuration = SCStreamConfiguration()
+        if #available(macOS 15, *) { configuration.showMouseClicks = false }
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.width = Int(bounds.width * 2); configuration.height = Int(bounds.height * 2)
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)

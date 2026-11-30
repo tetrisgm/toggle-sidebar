@@ -104,12 +104,26 @@ struct HoverIntent {
             guard code == .success, let values = raw as? [Any], values.count == 3 else { continue }
             guard values[0] as? String == "AXRadioButton" else { continue }
             let pointValue = values[1] as CFTypeRef, sizeValue = values[2] as CFTypeRef
-            guard CFGetTypeID(pointValue) == AXValueGetTypeID(), CFGetTypeID(sizeValue) == AXValueGetTypeID() else { return ([], []) }
+            guard CFGetTypeID(pointValue) == AXValueGetTypeID(), CFGetTypeID(sizeValue) == AXValueGetTypeID() else { continue }
             var point = CGPoint.zero; var size = CGSize.zero
-            guard AXValueGetValue(pointValue as! AXValue, .cgPoint, &point), AXValueGetValue(sizeValue as! AXValue, .cgSize, &size), size.height > 0 else { return ([], []) }
+            guard AXValueGetValue(pointValue as! AXValue, .cgPoint, &point), AXValueGetValue(sizeValue as! AXValue, .cgSize, &size), size.height > 0 else { continue }
             elements.append(el); frames.append(CGRect(origin: point, size: size))
         }
         return (elements, frames)
+    }
+    private func liveTab(at point: CGPoint) -> AXUIElement? {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
+              let (tabs, _) = tabParts() else { return nil }
+        var candidate: AXUIElement?
+        for _ in 0..<16 {
+            guard let element = hit else { break }
+            if CFEqual(element, tabs) { return candidate }
+            if axValue(element, "AXRole") as? String == "AXRadioButton" { candidate = element }
+            guard let parent = axValue(element, "AXParent") else { break }
+            hit = (parent as! AXUIElement)
+        }
+        return nil
     }
     private func refreshRows() {
         guard rowRefresh == nil, let (tabs, _) = tabParts() else { return }
@@ -133,14 +147,24 @@ struct HoverIntent {
             if x > max(keep, (rows.map(\.maxX).max() ?? bounds.minX) - bounds.minX) { intent.reset(); request(false); return }
             if revealed, transition == nil {
                 if now - lastRows > 0.4 { refreshRows() }
-                let hits = rows.enumerated().filter { $0.element.contains(p) }
+                let hits = rows.indices.filter { i in
+                    let row = rows[i]
+                    return row.contains(p) && p.x < row.minX + 160
+                }
                 if hits.count == 1 {
-                    let index = hits[0].offset + 1
+                    let index = hits[0] + 1
                     if index != shown || now - lastSelectionAttempt >= 0.25 {
                         lastSelectionAttempt = now
                         shown = index
                         let row = rowElements[index - 1]
                         if (axValue(row, "AXValue") as? NSNumber)?.boolValue != true { select(index) }
+                    }
+                } else if x < 160, now - lastSelectionAttempt >= 0.25 {
+                    // Relayout and scrolling can leave the bottom row missing or overlapping in the snapshot.
+                    lastSelectionAttempt = now
+                    if let row = liveTab(at: p), (axValue(row, "AXValue") as? NSNumber)?.boolValue != true {
+                        AXUIElementPerformAction(row, kAXPressAction as CFString)
+                        shown = nil
                     }
                 }
             }
