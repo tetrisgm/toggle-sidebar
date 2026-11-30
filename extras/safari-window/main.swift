@@ -18,6 +18,16 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
         require(delegate.startButton.isEnabled == ready && delegate.startButton.isHidden == !ready, "start action should require permissions and installation")
         require(delegate.canvas.isHidden && delegate.window.contentView?.bounds.size == delegate.setupSize, "setup should open without the browsing canvas")
         require((delegate.dragHelp as? NSStackView)?.arrangedSubviews.first is AppIconDragView, "draggable bundle icon missing")
+        delegate.window.styleMask = [.resizable, .closable, .miniaturizable]
+        delegate.window.contentView?.layoutSubtreeIfNeeded()
+        let frame = delegate.window.frame
+        let viewport = delegate.canvas.bounds.size
+        for visible in [true, false] {
+            delegate.setViewerTitleBarVisible(visible)
+            require(delegate.window.styleMask.contains(.titled) == visible, "title bar visibility")
+            require(delegate.window.frame == frame && delegate.canvas.bounds.size == viewport, "revealing the title bar resized the viewport")
+        }
+        print("PASS: native title bar reveals and hides at a fixed window and viewport size")
         delegate.permissionTimer?.invalidate()
         delegate.window.orderOut(nil)
         print("PASS: setup sections, permission visibility, install gate and draggable app icon")

@@ -271,6 +271,7 @@ final class SafariView: NSView {
     var safariApp: AXUIElement?
     var savedPosition = CGPoint.zero
     var savedSize = CGSize.zero
+    var canvasBottom: NSLayoutConstraint!
     var toolbarChanged = false
     var receivedFrame = false
     var originalDisplays: [CGDirectDisplayID: CGRect] = [:]
@@ -376,6 +377,7 @@ final class SafariView: NSView {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
+        canvasBottom = canvas.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         NSLayoutConstraint.activate([
             controls.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             controls.centerYAnchor.constraint(equalTo: content.centerYAnchor),
@@ -385,7 +387,7 @@ final class SafariView: NSView {
             canvas.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             canvas.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             canvas.topAnchor.constraint(equalTo: content.topAnchor),
-            canvas.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+            canvasBottom
         ])
         let menu = NSMenu()
         let item = NSMenuItem(); menu.addItem(item)
@@ -696,7 +698,7 @@ final class SafariView: NSView {
         try Task.checkCancellation()
         controls.isHidden = true
         canvas.isHidden = false
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.styleMask = [.closable, .miniaturizable, .resizable]
         window.contentMinSize = NSSize(width: 640, height: 480)
         window.setContentSize(bounds.size)
         window.center()
@@ -755,11 +757,26 @@ final class SafariView: NSView {
             diagnostic("viewer toolbar requested visible=\(visible) result=\(result.rawValue)")
         }
     }
+    func setViewerTitleBarVisible(_ visible: Bool) {
+        guard window.styleMask.contains(.titled) != visible else { return }
+        let frame = window.frame
+        if visible {
+            window.styleMask.insert(.titled)
+        } else {
+            window.styleMask.remove(.titled)
+        }
+        // Clip the bottom while the title bar is showing so Safari keeps its viewport.
+        canvasBottom.constant = frame.height - window.contentRect(forFrameRect: frame).height
+        window.setFrame(frame, display: true)
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.makeFirstResponder(canvas)
+    }
+
     func hoverTick() {
         guard active, let hover, window.isVisible, !window.isMiniaturized else { return }
         let mouse = NSEvent.mouseLocation
-        let local = canvas.convert(window.convertPoint(fromScreen: mouse), from: nil)
         guard window.frame.contains(mouse) else {
+            if NSEvent.pressedMouseButtons == 0 { setViewerTitleBarVisible(false) }
             hover.tick(nil)
             return
         }
@@ -777,6 +794,12 @@ final class SafariView: NSView {
                 }
             }
         }
+        if NSEvent.pressedMouseButtons == 0 {
+            let distance = window.frame.maxY - mouse.y
+            let threshold: CGFloat = window.styleMask.contains(.titled) ? canvasBottom.constant + 64 : 6
+            setViewerTitleBarVisible(viewerHit && distance <= threshold)
+        }
+        let local = canvas.convert(window.convertPoint(fromScreen: mouse), from: nil)
         let nearTop = viewerHit && local.y <= canvas.bounds.minY + 36
         if NSEvent.pressedMouseButtons == 0 {
             let point: CGPoint?
@@ -880,6 +903,7 @@ final class SafariView: NSView {
         safariWindow = nil; safariApp = nil
         display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.layer?.contents = nil
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
+        canvasBottom.constant = 0
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.contentMinSize = setupSize
         window.setContentSize(setupSize)
