@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -eu
 cd "${0:h}"
-OUT="${1:-$HOME/Applications/Safari Window.app}"
+OUT="${1:-/Applications/Safari Window.app}"
 [[ ! -e "$OUT" ]] || { print -u2 "Output already exists: $OUT (choose a new output path)"; exit 1; }
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT

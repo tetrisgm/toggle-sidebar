@@ -11,7 +11,7 @@ Requires macOS 14 or later and the Xcode command line tools:
 
 ```sh
 extras/safari-window/build.sh
-open "$HOME/Applications/Safari Window.app"
+open "/Applications/Safari Window.app"
 ```
 
 The builder refuses to overwrite an existing app. Supply a new output path for another build:
@@ -68,8 +68,8 @@ this prototype as a verified replacement for normal Safari browsing.
 Use the executable inside a built app:
 
 ```sh
-"$HOME/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-mapping
-"$HOME/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-display
+"/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-mapping
+"/Applications/Safari Window.app/Contents/MacOS/SafariWindow" --self-test-display
 ```
 
 The second check briefly adds a display, then verifies the original active-display IDs are restored.
