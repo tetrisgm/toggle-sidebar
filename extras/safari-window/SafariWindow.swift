@@ -226,7 +226,7 @@ final class SafariView: NSView {
         window?.makeFirstResponder(self)
         buttons.insert(CGMouseButton.left.rawValue)
         let local = convert(e.locationInWindow, from: nil)
-        if e.clickCount == 1, e.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty,
+        if e.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty,
            let element = clickableElement(at: mapped(local)) {
             pendingPress = (element, e)
             return
