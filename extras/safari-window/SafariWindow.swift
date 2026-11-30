@@ -169,6 +169,7 @@ final class SafariView: NSView {
     var controls: NSStackView!
     var screenPermission: NSButton!
     var accessibilityPermission: NSButton!
+    var inputPermission: NSButton!
     var screenAccessConfirmed = false
     var permissionTimer: Timer?
     var continueAfterPermissions = false
@@ -253,11 +254,13 @@ final class SafariView: NSView {
             return row
         }
         let screenRow = permissionRow("Screen Recording", detail: "Show Safari inside this window.", symbol: "record.circle", button: screenPermission)
-        let axRow = permissionRow("Accessibility", detail: "Send input to Safari and restore its window.", symbol: "accessibility", button: accessibilityPermission)
-        permissionRows = NSStackView(views: [screenRow, axRow])
+        let axRow = permissionRow("Accessibility", detail: "Move and restore the Safari window.", symbol: "accessibility", button: accessibilityPermission)
+        inputPermission = NSButton(title: "Allow Input", target: self, action: #selector(requestInputPermission))
+        let inputRow = permissionRow("Mouse and Keyboard", detail: "Send clicks, scrolling and typing to Safari.", symbol: "cursorarrow", button: inputPermission)
+        permissionRows = NSStackView(views: [screenRow, axRow, inputRow])
         permissionRows.orientation = .vertical
         permissionRows.alignment = .leading
-        for row in [screenRow, axRow] {
+        for row in [screenRow, axRow, inputRow] {
             row.widthAnchor.constraint(equalTo: permissionRows.widthAnchor, constant: -28).isActive = true
         }
         permissionRows.spacing = 14
@@ -335,10 +338,12 @@ final class SafariView: NSView {
         accessibilityPermission.isHidden = AXIsProcessTrusted()
         screenPermission.isEnabled = installed && !permissionRequestRunning
         accessibilityPermission.isEnabled = installed
-        for (row, button) in zip(permissionRows.arrangedSubviews, [screenPermission!, accessibilityPermission!]) {
+        inputPermission.isHidden = installed && CGPreflightPostEventAccess()
+        inputPermission.isEnabled = installed
+        for (row, button) in zip(permissionRows.arrangedSubviews, [screenPermission!, accessibilityPermission!, inputPermission!]) {
             row.isHidden = button.isHidden
         }
-        let ready = screenPermission.isHidden && accessibilityPermission.isHidden
+        let ready = screenPermission.isHidden && accessibilityPermission.isHidden && inputPermission.isHidden
         permissionRows.isHidden = ready || !installed
         dragHelp.isHidden = ready || !installed
         startButton.isHidden = !ready || !installed
@@ -346,7 +351,7 @@ final class SafariView: NSView {
         if !installed {
             status.stringValue = "Install first: drag Safari Window into Applications, then open that copy. Permissions are requested from the installed app."
         }
-        if continueAfterPermissions && screenAccessConfirmed && AXIsProcessTrusted() && !busy && !active {
+        if continueAfterPermissions && ready && !busy && !active {
             continueAfterPermissions = false
             start()
         }
@@ -386,6 +391,18 @@ final class SafariView: NSView {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
         status.stringValue = "Enable Safari Window in Accessibility, then return here and click Start."
     }
+    @objc func requestInputPermission() {
+        guard installed else { return }
+        continueAfterPermissions = false
+        let allowed = CGRequestPostEventAccess()
+        diagnostic("input posting permission granted=\(allowed)")
+        if allowed {
+            status.stringValue = "Mouse and keyboard access is ready."
+        } else {
+            status.stringValue = "Approve mouse and keyboard access in the macOS prompt. If macOS asks you to reopen this app, do that before pinning Safari."
+        }
+        updatePermissionControls()
+    }
     @objc func permissionsHelp() {
         let alert = NSAlert()
         alert.messageText = "Allow Safari Window manually"
@@ -394,8 +411,9 @@ final class SafariView: NSView {
     }
     @objc func start() {
         guard installed, !busy, !active else { return }
-        guard AXIsProcessTrusted() else {
-            status.stringValue = "Permission needed. Click Enable Screen Recording and Enable Accessibility, approve the macOS prompts, then click Start again."
+        guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
+            updatePermissionControls()
+            status.stringValue = "Allow the remaining permissions before pinning Safari."
             return
         }
         busy = true; startButton.isEnabled = false

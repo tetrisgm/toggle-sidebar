@@ -14,7 +14,7 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         require(delegate.screenPermission.isHidden == (delegate.screenAccessConfirmed || CGPreflightScreenCaptureAccess()), "screen permission state mismatch")
         require(delegate.accessibilityPermission.isHidden == AXIsProcessTrusted(), "accessibility state mismatch")
-        let ready = delegate.installed && delegate.screenPermission.isHidden && delegate.accessibilityPermission.isHidden
+        let ready = delegate.installed && delegate.screenPermission.isHidden && delegate.accessibilityPermission.isHidden && delegate.inputPermission.isHidden
         require(delegate.startButton.isEnabled == ready && delegate.startButton.isHidden == !ready, "start action should require permissions and installation")
         require(delegate.canvas.isHidden && delegate.window.contentView?.bounds.size == delegate.setupSize, "setup should open without the browsing canvas")
         require((delegate.dragHelp as? NSStackView)?.arrangedSubviews.first is AppIconDragView, "draggable bundle icon missing")
