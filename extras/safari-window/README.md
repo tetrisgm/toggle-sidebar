@@ -1,7 +1,7 @@
 # Safari Window prototype
 
 An experimental, standalone macOS viewer for the real Safari app. It creates a temporary
-1440 × 900 virtual display, moves a Safari window there, enters full screen, and streams
+virtual display sized to fit the existing Safari window and the viewer’s proportions, moves a Safari window there, enters full screen, and streams
 that display into a normal desktop window. No BetterDisplay, BTT, VM, or login job is needed.
 Safari still has a full-screen Space on the virtual display; the physical displays stay on their desktops.
 
@@ -33,9 +33,10 @@ build, not a notarized release.
 2. In Safari Window, use **Enable Screen Recording** and **Enable Accessibility**.
    The buttons request access and open the relevant System Settings pane when needed. Approve access yourself;
    the app does not grant permissions or change security settings.
+   Each permission button disappears after access is recognised, including when returning from Settings.
 3. If macOS requires a relaunch, quit and reopen Safari Window. Click **Start Safari Window**.
 4. The viewer becomes borderless. Test clicking, typing, scrolling, and moving toward the top edge.
-5. **Command–Option–drag** moves the viewer. Resize using its edges.
+5. **Command–Option–drag** moves the viewer. Resize using its edges; the active viewer preserves the virtual display’s aspect ratio.
 6. **Command–period** restores Safari and the setup controls. **Command–Q** restores Safari and quits.
 
 The first normal-size Safari window in Accessibility window order is selected. Its original position
@@ -51,10 +52,13 @@ Diagnostics without tab titles or page content are in `~/Library/Logs/safari-win
 - The app compiles and its local signature verifies.
 - A live virtual display can be created and removed; the original display set is restored.
 - Coordinate mapping handles an offset display and letterboxing at the corners and centre.
-- The initial native UI renders with permission buttons.
+- The initial native UI renders and hides permission buttons after access is granted.
+- A real Safari window reaches full screen on the virtual display, and its page renders in the borderless viewer.
+- Physical display origins are preserved during setup and restored when the viewer exits.
+- Input forwarding was reported working by the user.
 
-Capture, native full-screen toolbar reveal, clicks, scrolling, keyboard shortcuts, resizing, and
-restoration of a real Safari session still require a permission-enabled physical test. Do not treat
+Native toolbar reveal on hover, individual input types, keyboard shortcuts, resizing, and full
+restoration of a real Safari session still need further physical testing. Do not treat
 this prototype as a verified replacement for normal Safari browsing.
 
 ## Prototype limits
@@ -62,8 +66,9 @@ this prototype as a verified replacement for normal Safari browsing.
 - Uses unpublished CoreGraphics virtual-display interfaces. A macOS update may break them.
 - Sends input directly to Safari's process without warping the system pointer. Some native controls
   may depend on the real pointer or focus and ignore these events; this is the main experiment.
-- The virtual display stays at 1440 × 900; resizing the viewer scales the image and preserves its
-  aspect ratio, rather than changing Safari's layout resolution.
+- The virtual display resolution is selected at startup to accommodate Safari’s existing window and
+  match the viewer’s proportions. Resizing the active viewer scales the image and preserves this aspect
+  ratio, rather than changing Safari’s layout resolution.
 - The existing edge-sidebar helper sees the viewer as a different app. Its hover tab reveal and
   scrubbing are not yet integrated into this viewer.
 - Command–Q and Command–period belong to the wrapper. Native trackpad pinch/swipe gestures, IME

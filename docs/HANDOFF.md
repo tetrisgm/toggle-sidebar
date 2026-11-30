@@ -1,15 +1,12 @@
 # Current work
 
 Safari's standalone full-screen viewer prototype is in [extras/safari-window](../extras/safari-window/README.md).
-The local app is `/Applications/Safari Window.app`, version 0.2, signed using the existing Developer ID.
-Its bundle identifier is `local.toggle-sidebar.safari-viewer` and its package type is APPL.
+The installed app is `/Applications/Safari Window.app`, signed using the existing Developer ID and using
+bundle identifier `local.toggle-sidebar.safari-viewer`. Both permissions are recognised; their buttons hide.
 
-Blocker: user approval for Screen Recording and Accessibility. The Screen Recording button now uses
-ScreenCaptureKit directly, before creating a display or moving Safari. The previous test identity had
-stale signing requirements; the current request reaches TCC without that mismatch. No privacy database
-was edited or reset.
+Confirmed: temporary display arrangement, Safari placement and full-screen geometry, actual captured page
+inside the borderless viewer, and user-reported input forwarding. The display now accommodates Safari’s
+actual window minimum size and matches the viewer’s proportions; active resizing preserves the aspect ratio.
 
-Next: verify capture, toolbar reveal, clicking, scrolling, typing and Command–period restoration.
-Placement is checked before and after full screen; capture must produce a rendered frame before the
-viewer becomes borderless. Runtime diagnostics are in `~/Library/Logs/safari-window.log`.
-Build and coordinate/display-lifecycle checks are in the prototype README.
+Next: check toolbar hover reveal, tab-hover integration, input edge cases and full restoration. Existing
+edge-sidebar does not yet operate through this viewer. Runtime diagnostics: `~/Library/Logs/safari-window.log`.

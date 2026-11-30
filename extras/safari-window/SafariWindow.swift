@@ -152,6 +152,9 @@ final class SafariView: NSView {
 @MainActor final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, SCStreamDelegate {
     var window: NSWindow!
     var controls: NSStackView!
+    var screenPermission: NSButton!
+    var accessibilityPermission: NSButton!
+    var screenAccessConfirmed = false
     var canvasTop: NSLayoutConstraint!
     var startTask: Task<Void, Never>?
     var signalSources: [DispatchSourceSignal] = []
@@ -186,11 +189,11 @@ final class SafariView: NSView {
         window.isReleasedWhenClosed = false
         window.center()
         let content = window.contentView!
-        let screenPermission = NSButton(title: "Enable Screen Recording", target: self, action: #selector(requestScreenPermission))
-        let accessibilityPermission = NSButton(title: "Enable Accessibility", target: self, action: #selector(requestAccessibilityPermission))
+        screenPermission = NSButton(title: "Enable Screen Recording", target: self, action: #selector(requestScreenPermission))
+        accessibilityPermission = NSButton(title: "Enable Accessibility", target: self, action: #selector(requestAccessibilityPermission))
         startButton.target = self; startButton.action = #selector(start)
         stopButton.target = self; stopButton.action = #selector(stop); stopButton.isEnabled = false
-        controls = NSStackView(views: [startButton, stopButton, screenPermission, accessibilityPermission])
+        controls = NSStackView(views: [startButton, stopButton, screenPermission!, accessibilityPermission!])
         controls.spacing = 12
         status.stringValue = "Use the permission buttons below if needed, then click Start with a normal Safari window open. ⌘. restores Safari; ⌘Q quits."
         status.maximumNumberOfLines = 3
@@ -210,6 +213,7 @@ final class SafariView: NSView {
         appMenu.addItem(.separator())
         appMenu.addItem(NSMenuItem(title: "Quit Safari Window", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         NSApp.mainMenu = menu
+        updatePermissionControls()
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         for number in [SIGTERM, SIGINT] {
             signal(number, SIG_IGN)
@@ -218,11 +222,19 @@ final class SafariView: NSView {
             source.resume(); signalSources.append(source)
         }
     }
+    func updatePermissionControls() {
+        guard screenPermission != nil else { return }
+        screenPermission.isHidden = screenAccessConfirmed || CGPreflightScreenCaptureAccess()
+        accessibilityPermission.isHidden = AXIsProcessTrusted()
+    }
+    func applicationDidBecomeActive(_ notification: Notification) { updatePermissionControls() }
     @objc func requestScreenPermission() {
         status.stringValue = "Requesting Screen Recording access…"
         Task { @MainActor in
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                screenAccessConfirmed = true
+                updatePermissionControls()
                 diagnostic("ScreenCaptureKit access succeeded; displays=\(content.displays.count)")
                 status.stringValue = "Screen Recording access works. Enable Accessibility if needed, then click Start."
             } catch {
@@ -235,6 +247,7 @@ final class SafariView: NSView {
 
     @objc func requestAccessibilityPermission() {
         if AXIsProcessTrusted() {
+            updatePermissionControls()
             status.stringValue = "Accessibility is enabled. Enable Screen Recording if needed, then click Start."
             return
         }
@@ -264,6 +277,7 @@ final class SafariView: NSView {
     func setup() async throws {
         // Ask the capture API before moving Safari or creating any display.
         _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        screenAccessConfirmed = true; updatePermissionControls()
         try Task.checkCancellation()
         guard let safari = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").first else { throw Failure.message("Open Safari with a normal window first.") }
         let app = AXUIElementCreateApplication(safari.processIdentifier)
@@ -276,11 +290,19 @@ final class SafariView: NSView {
         diagnostic("starting; original Safari frame=\(pos) \(size)")
         originalDisplays = activeDisplays()
         status.stringValue = "Creating a temporary display…"
-        guard let virtual = SidebarVirtualDisplay(width: 1440, height: 900) else { throw Failure.message("This macOS version refused to create a virtual display.") }
+        let viewerSize = window.contentView!.bounds.size
+        let aspect = viewerSize.width / max(viewerSize.height, 1)
+        let minimumHeight = max(900, size.height + 120, (size.width + 80) / aspect)
+        let virtualWidth = UInt32(ceil(minimumHeight * aspect / 2) * 2)
+        let virtualHeight = UInt32(ceil(minimumHeight / 2) * 2)
+        guard let virtual = SidebarVirtualDisplay(width: virtualWidth, height: virtualHeight) else { throw Failure.message("This macOS version refused to create a virtual display.") }
         display = virtual
         for _ in 0..<30 {
-            if CGDisplayIsOnline(virtual.displayID) != 0 { break }
+            if CGDisplayIsActive(virtual.displayID) != 0, activeDisplays()[virtual.displayID]?.width == CGFloat(virtualWidth) { break }
             try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard CGDisplayIsActive(virtual.displayID) != 0, activeDisplays()[virtual.displayID] != nil else {
+            throw Failure.message("The temporary display did not become active; Safari was not moved.")
         }
         let maxX = originalDisplays.values.map(\.maxX).max() ?? 0
         let desiredOrigin = CGPoint(x: maxX, y: 0)
@@ -288,9 +310,13 @@ final class SafariView: NSView {
         guard CGBeginDisplayConfiguration(&config) == .success, let config else { throw Failure.message("Cannot begin temporary display arrangement.") }
         var arrangementOK = true
         for (id, rect) in originalDisplays {
-            if CGConfigureDisplayOrigin(config, id, Int32(rect.minX), Int32(rect.minY)) != .success { arrangementOK = false }
+            let code = CGConfigureDisplayOrigin(config, id, Int32(rect.minX), Int32(rect.minY))
+            diagnostic("arrange physical \(id) result=\(code.rawValue)")
+            if code != .success { arrangementOK = false }
         }
-        if CGConfigureDisplayOrigin(config, virtual.displayID, Int32(desiredOrigin.x), 0) != .success { arrangementOK = false }
+        let virtualCode = CGConfigureDisplayOrigin(config, virtual.displayID, Int32(desiredOrigin.x), 0)
+        diagnostic("arrange virtual \(virtual.displayID) result=\(virtualCode.rawValue)")
+        if virtualCode != .success { arrangementOK = false }
         guard arrangementOK else { CGCancelDisplayConfiguration(config); throw Failure.message("Cannot arrange the temporary display safely.") }
         let result = CGCompleteDisplayConfiguration(config, .forSession)
         diagnostic("display arrangement result=\(result.rawValue)")
@@ -305,8 +331,7 @@ final class SafariView: NSView {
               originalDisplays.allSatisfy({ live[$0.key] == $0.value }) else { throw Failure.message("macOS did not settle on the requested display layout; Safari was not moved.") }
         diagnostic("virtual display \(virtual.displayID) bounds=\(bounds)")
         canvas.displayBounds = bounds; canvas.targetPID = safari.processIdentifier
-        // Resize first: moving a window wider than the virtual monitor can be clamped back onto a physical display.
-        try axSet(target, "AXSize", sizeValue(CGSize(width: 1280, height: 780)))
+        // Accommodate Safari's actual minimum size instead of assuming it accepts a shrink request.
         try axSet(target, "AXPosition", positionValue(CGPoint(x: bounds.minX + 40, y: bounds.minY + 60)))
         var moved = false
         for _ in 0..<40 {
@@ -334,7 +359,7 @@ final class SafariView: NSView {
         try Task.checkCancellation()
         guard let source = content.displays.first(where: { $0.displayID == virtual.displayID }) else { throw Failure.message("The temporary display is missing from screen capture.") }
         let configuration = SCStreamConfiguration()
-        configuration.width = 1440; configuration.height = 900
+        configuration.width = Int(bounds.width); configuration.height = Int(bounds.height)
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         configuration.queueDepth = 3; configuration.showsCursor = false
         let stream = SCStream(filter: SCContentFilter(display: source, excludingWindows: []), configuration: configuration, delegate: self)
@@ -353,6 +378,9 @@ final class SafariView: NSView {
         try Task.checkCancellation()
         controls.isHidden = true; status.isHidden = true; canvasTop.constant = 0
         window.styleMask = [.borderless, .resizable]
+        window.contentAspectRatio = NSSize(width: bounds.width, height: bounds.height)
+        let viewerWidth = window.contentView!.bounds.width
+        window.setContentSize(NSSize(width: viewerWidth, height: viewerWidth * bounds.height / bounds.width))
         active = true; canvas.inputEnabled = true; stopButton.isEnabled = true
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); window.makeFirstResponder(canvas)
         status.stringValue = "Safari is full screen on the temporary display. Test clicks, scrolling and typing. ⌘. restores Safari. Input forwarding is experimental."
@@ -364,17 +392,18 @@ final class SafariView: NSView {
         }
     }
     func toolbarMenuItem() -> AXUIElement? {
-        guard let app = safariApp, let bar = axValue(app, "AXMenuBar") else { return nil }
-        func search(_ element: AXUIElement, _ depth: Int) -> AXUIElement? {
-            if axValue(element, "AXTitle") as? String == "Always Show Toolbar in Full Screen" { return element }
-            guard depth > 0 else { return nil }
-            for child in axValue(element, "AXChildren") as? [AXUIElement] ?? [] {
-                if let found = search(child, depth - 1) { return found }
+        guard let app = safariApp, let rawBar = axValue(app, "AXMenuBar") else { return nil }
+        let bar = rawBar as! AXUIElement
+        let items = axValue(bar, "AXChildren") as? [AXUIElement] ?? []
+        guard let viewMenu = items.first(where: { axValue($0, "AXTitle") as? String == "View" }) else { return nil }
+        for menu in axValue(viewMenu, "AXChildren") as? [AXUIElement] ?? [] {
+            for item in axValue(menu, "AXChildren") as? [AXUIElement] ?? [] {
+                if axValue(item, "AXTitle") as? String == "Always Show Toolbar in Full Screen" { return item }
             }
-            return nil
         }
-        return search(bar as! AXUIElement, 4)
+        return nil
     }
+
     @objc func stop() {
         guard !busy else { return }
         busy = true
@@ -397,11 +426,14 @@ final class SafariView: NSView {
                 if (axValue(target, "AXFullScreen") as? Bool) != true { break }
                 try? await Task.sleep(nanoseconds: 50_000_000)
             }
+            // Move off the virtual monitor before restoring a size that may exceed it.
+            try? axSet(target, "AXPosition", positionValue(savedPosition))
             try? axSet(target, "AXSize", sizeValue(savedSize))
             try? axSet(target, "AXPosition", positionValue(savedPosition))
         }
         safariWindow = nil; safariApp = nil
         display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.layer?.contents = nil
+        window.contentResizeIncrements = NSSize(width: 1, height: 1)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         controls.isHidden = false; status.isHidden = false; canvasTop.constant = 105
     }
