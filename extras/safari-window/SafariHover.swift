@@ -126,9 +126,7 @@ struct HoverIntent {
         guard !stopped, !testing else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let inWindow = point.map { bounds.contains($0) } ?? false
-        if nearTop && inWindow {
-            setToolbar(true)
-        } else if point == nil || !inWindow || (point!.y > bounds.minY + 100) { setToolbar(false) }
+        setToolbar(nearTop && inWindow)
         guard let p = point, inWindow else { intent.reset(); request(false); return }
         let x = p.x - bounds.minX
         if desired {
@@ -169,6 +167,8 @@ struct HoverIntent {
                         try? String(Int(width)).write(to: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/safari-tabcol-width"), atomically: true, encoding: .utf8)
                     }
                     try setLayout(show ? "Vertical" : "Compact")
+                    // Safari can restore a layout-specific toolbar preference during the switch.
+                    onToolbar?(toolbar)
                     if show {
                         let widthFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/safari-tabcol-width")
                         let width = max(120, Int((try? String(contentsOf: widthFile, encoding: .utf8)) ?? "240") ?? 240)

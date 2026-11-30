@@ -2,6 +2,7 @@ import Cocoa
 import ScreenCaptureKit
 import CoreMedia
 import CoreVideo
+import VideoToolbox
 
 let diagnosticURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/safari-window.log")
 func diagnostic(_ text: String) {
@@ -61,8 +62,8 @@ final class Frames: NSObject, SCStreamOutput {
         guard type == .screen, buffer.isValid, let pixel = buffer.imageBuffer else { return }
         let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]]
         guard attachments?.first?[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
-        let image = CIImage(cvPixelBuffer: pixel)
-        guard let cg = context.createCGImage(image, from: image.extent) else { return }
+        var image: CGImage?
+        guard VTCreateCGImageFromCVPixelBuffer(pixel, options: nil, imageOut: &image) == noErr, let cg = image else { return }
         pendingLock.lock()
         let needsUpdate = pendingImage == nil
         pendingImage = cg
@@ -82,7 +83,6 @@ final class Frames: NSObject, SCStreamOutput {
             onFrame?()
         }
     }
-    private let context = CIContext(options: [.cacheIntermediates: false])
 }
 
 final class ViewerWindow: NSPanel {
@@ -804,10 +804,7 @@ final class SafariView: NSView {
         }
         canvas.loggedInputRoutes.removeAll()
         diagnostic("capture input destination=\(canvas.targetWindowID ?? 0)")
-        let configuration = SCStreamConfiguration()
-        configuration.width = Int(bounds.width * 2); configuration.height = Int(bounds.height * 2)
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
-        configuration.queueDepth = 3; configuration.showsCursor = false
+        let configuration = captureConfiguration(bounds)
         let stream = SCStream(filter: SCContentFilter(display: source, excludingWindows: []), configuration: configuration, delegate: self)
         self.stream = stream; frames.view = canvas
         receivedFrame = false
@@ -839,6 +836,7 @@ final class SafariView: NSView {
         hover.onToolbar = { [weak self] visible in self?.setToolbarVisible(visible) }
         hover.onFailure = { [weak self] message in self?.lastFailure = message; self?.stop() }
         try hover.setLayout("Compact")
+        setToolbarVisible(false)
         pointerDisplayLink = canvas.displayLink(target: self, selector: #selector(displayDidRefresh(_:)))
         pointerDisplayLink?.add(to: .main, forMode: .common)
         if CommandLine.arguments.contains("--verify-session"), !verifiedSession {
@@ -969,6 +967,14 @@ final class SafariView: NSView {
             hover.tick(point, nearTop: nearTop)
         }
     }
+    private func captureConfiguration(_ bounds: CGRect) -> SCStreamConfiguration {
+        let configuration = SCStreamConfiguration()
+        configuration.pixelFormat = kCVPixelFormatType_32BGRA
+        configuration.width = Int(bounds.width * 2); configuration.height = Int(bounds.height * 2)
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        configuration.queueDepth = 3; configuration.showsCursor = false
+        return configuration
+    }
     func viewportSize(_ size: CGSize) -> CGSize {
         CGSize(width: min(4096, max(640, size.width.rounded())), height: min(4096, max(480, size.height.rounded())))
     }
@@ -1003,10 +1009,7 @@ final class SafariView: NSView {
                 guard active, let stream else { return }
                 hover?.testing = true
                 let bounds = try await resizeDisplay(to: canvas.bounds.size)
-                let configuration = SCStreamConfiguration()
-                configuration.width = Int(bounds.width * 2); configuration.height = Int(bounds.height * 2)
-                configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
-                configuration.queueDepth = 3; configuration.showsCursor = false
+                let configuration = captureConfiguration(bounds)
                 try await stream.updateConfiguration(configuration)
                 try Task.checkCancellation()
                 canvas.displayBounds = bounds
