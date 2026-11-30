@@ -81,17 +81,38 @@ func note(_ m: String) {
 let tracePath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/edge-sidebar.trace").path
 // Safari tab scrubbing ("scrubTabs": true): while the tab column is revealed, the tab under the pointer is shown
 // as the pointer passes over it, and the last one shown stays selected. Row positions come from BetterTouchTool's "safari_tab_geometry" trigger (Accessibility), the
-// switching itself is Safari's own AppleScript (needs the one-time "control Safari" approval).
+// switching itself sends a direct Apple Event to Safari (needs the one-time "control Safari" approval).
 let geometryPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/safari-tab-geometry").path
 struct Scrub { var rows: [CGRect] = []; var rowsAt = Date(); var geometryDate = Date.distantPast; var shown: Int? = nil }
 var scrub: Scrub? = nil
 let safariQueue = DispatchQueue(label: "safari")
 var pendingTab: Int? = nil
-func runSafari(_ source: String) -> NSAppleEventDescriptor? {
-  var err: NSDictionary?; let r = NSAppleScript(source: source)?.executeAndReturnError(&err)
-  if let err { note("safari script: \(err[NSAppleScript.errorMessage] ?? err)") }
-  return r
+// Codes from Safari.sdef and the macOS Apple Event headers.
+func tabSelectionEvent(_ index: Int) -> NSAppleEventDescriptor {
+  func object(_ kind: OSType, in container: NSAppleEventDescriptor, form: OSType, key: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
+    let record = NSAppleEventDescriptor.record()
+    record.setDescriptor(NSAppleEventDescriptor(typeCode: kind), forKeyword: UInt32(keyAEDesiredClass))
+    record.setDescriptor(container, forKeyword: UInt32(keyAEContainer))
+    record.setDescriptor(NSAppleEventDescriptor(enumCode: form), forKeyword: UInt32(keyAEKeyForm))
+    record.setDescriptor(key, forKeyword: UInt32(keyAEKeyData))
+    return record.coerce(toDescriptorType: UInt32(typeObjectSpecifier))!
+  }
+  let window = object(0x6377696e, in: NSAppleEventDescriptor.null(), form: UInt32(formAbsolutePosition), key: NSAppleEventDescriptor(int32: 1))
+  let tab = object(0x62546162, in: window, form: UInt32(formAbsolutePosition), key: NSAppleEventDescriptor(int32: Int32(index))) // bTab
+  let currentTab = object(UInt32(typeProperty), in: window, form: UInt32(formPropertyID), key: NSAppleEventDescriptor(typeCode: 0x63546162)) // cTab
+  let event = NSAppleEventDescriptor(eventClass: UInt32(kAECoreSuite), eventID: UInt32(kAESetData), targetDescriptor: NSAppleEventDescriptor(bundleIdentifier: "com.apple.Safari"), returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+  event.setParam(currentTab, forKeyword: UInt32(keyDirectObject))
+  event.setParam(tab, forKeyword: UInt32(keyAEData))
+  return event
 }
+func selectSafariTab(_ index: Int) {
+  do {
+    let reply = try tabSelectionEvent(index).sendEvent(options: .waitForReply, timeout: 1)
+    let code = reply.paramDescriptor(forKeyword: UInt32(keyErrorNumber))?.int32Value ?? 0
+    if code != 0 { note("safari tab selection error: \(code)") }
+  } catch { note("safari tab selection failed: \(error.localizedDescription)") }
+}
+
 func showTab(_ index: Int) {          // coalesced: only the newest request runs
   let first = pendingTab == nil; pendingTab = index
   guard first else { return }
@@ -99,7 +120,7 @@ func showTab(_ index: Int) {          // coalesced: only the newest request runs
     while true {
       var i: Int? = nil; DispatchQueue.main.sync { i = pendingTab }
       guard let idx = i else { return }
-      _ = runSafari("tell application \"Safari\" to set current tab of front window to tab \(idx) of front window")
+      selectSafariTab(idx)
       var done = false; DispatchQueue.main.sync { if pendingTab == idx { pendingTab = nil; done = true } }
       if done { return }
     }

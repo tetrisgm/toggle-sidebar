@@ -122,7 +122,7 @@ as you pass over it. Whichever tab you end on stays selected, no click needed.
 Only the leftmost 160 px of each tab row select tabs; moving right across the rest of the column keeps the selected tab.
 The expansion action publishes row positions immediately after setting the column width, with no fixed startup wait.
 While open, tab hit testing runs at 120 Hz and prioritises the newest hovered tab.
-The `safari_tab_geometry` trigger refreshes positions periodically; the switching uses Safari's own AppleScript, so macOS asks
+The `safari_tab_geometry` trigger refreshes positions periodically; switching sends one direct Apple Event per selected tab, without compiling or running AppleScript, so macOS asks
 once whether `edge-sidebar` may control Safari. Sleeping tabs reload when you pass them.
 Physical hover tab switching was confirmed working on Safari 27.3 on 2026-11-29 after fixing asynchronous geometry loading.
 
