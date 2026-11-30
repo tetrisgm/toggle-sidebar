@@ -163,16 +163,6 @@ final class SafariView: NSView {
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
 }
 
-@MainActor final class ViewerDragBar: NSVisualEffectView {
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        super.hitTest(point) == nil ? nil : self
-    }
-    override var mouseDownCanMoveWindow: Bool { false }
-    override func mouseDown(with event: NSEvent) {
-        window?.performDrag(with: event)
-    }
-}
-
 @MainActor final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, SCStreamDelegate {
     var window: NSWindow!
     var controls: NSStackView!
@@ -196,8 +186,6 @@ final class SafariView: NSView {
     let startButton = NSButton(title: "Pin Safari in Fullscreen Window", target: nil, action: nil)
     let stopButton = NSButton(title: "Restore Safari", target: nil, action: nil)
     let canvas = SafariView()
-    let dragBar = ViewerDragBar()
-    let dragLabel = NSTextField(labelWithString: "Drag to move")
     let frames = Frames()
     var display: SidebarVirtualDisplay?
     var stream: SCStream?
@@ -318,28 +306,6 @@ final class SafariView: NSView {
             canvas.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             canvas.topAnchor.constraint(equalTo: content.topAnchor),
             canvas.bottomAnchor.constraint(equalTo: content.bottomAnchor)
-        ])
-        dragBar.material = .hudWindow
-        dragBar.blendingMode = .withinWindow
-        dragBar.state = .active
-        dragBar.wantsLayer = true
-        dragBar.layer?.cornerRadius = 12
-        dragBar.layer?.masksToBounds = true
-        dragBar.toolTip = "Drag to move this window"
-        dragBar.isHidden = true
-        dragBar.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(dragBar)
-        let grip = dragLabel
-        grip.font = .systemFont(ofSize: 12, weight: .medium)
-        grip.translatesAutoresizingMaskIntoConstraints = false
-        dragBar.addSubview(grip)
-        NSLayoutConstraint.activate([
-            dragBar.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
-            dragBar.centerXAnchor.constraint(equalTo: content.centerXAnchor),
-            dragBar.widthAnchor.constraint(equalToConstant: 112),
-            dragBar.heightAnchor.constraint(equalToConstant: 30),
-            grip.centerXAnchor.constraint(equalTo: dragBar.centerXAnchor),
-            grip.centerYAnchor.constraint(equalTo: dragBar.centerYAnchor)
         ])
         let menu = NSMenu()
         let item = NSMenuItem(); menu.addItem(item)
@@ -594,12 +560,11 @@ final class SafariView: NSView {
         try Task.checkCancellation()
         controls.isHidden = true
         canvas.isHidden = false
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.contentMinSize = NSSize(width: 640, height: 480)
-        window.setContentSize(desiredViewerSize)
+        window.setContentSize(bounds.size)
         window.center()
-        window.styleMask = [.borderless, .resizable]
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
-        dragBar.isHidden = false
         active = true; canvas.inputEnabled = true; stopButton.isEnabled = true
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); window.makeFirstResponder(canvas)
         status.stringValue = "Safari is full screen on the temporary display. Test clicks, scrolling and typing. ⌘. restores Safari. Input forwarding is experimental."
@@ -656,8 +621,7 @@ final class SafariView: NSView {
         guard active, let hover, window.isVisible, !window.isMiniaturized else { return }
         let mouse = NSEvent.mouseLocation
         let local = canvas.convert(window.convertPoint(fromScreen: mouse), from: nil)
-        guard window.frame.contains(mouse), canvas.imageRect.contains(local) else {
-            dragLabel.alphaValue = 0.55
+        guard window.frame.contains(mouse) else {
             hover.tick(nil)
             return
         }
@@ -675,11 +639,22 @@ final class SafariView: NSView {
                 }
             }
         }
-        let depth = local.y - canvas.bounds.minY
-        let nearTop = viewerHit && depth <= 36
-        dragLabel.alphaValue = nearTop ? 1 : 0.55
+        let nearTop = viewerHit && local.y <= canvas.bounds.minY + 36
         if NSEvent.pressedMouseButtons == 0 {
-            hover.tick(viewerHit ? canvas.mapped(local) : nil, nearTop: nearTop)
+            let point: CGPoint?
+            if nearTop {
+                // The title bar is outside the capture. Map it to Safari's top edge.
+                let x = min(max(local.x, canvas.imageRect.minX), canvas.imageRect.maxX - 1)
+                point = canvas.imageRect.contains(local) ? canvas.mapped(local) :
+                    canvas.mapped(CGPoint(x: x, y: canvas.imageRect.minY + 1))
+                if local.y < canvas.bounds.minY, let point, let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
+                                                  mouseCursorPosition: point, mouseButton: .left) {
+                    event.postToPid(canvas.targetPID)
+                }
+            } else {
+                point = viewerHit && canvas.imageRect.contains(local) ? canvas.mapped(local) : nil
+            }
+            hover.tick(point, nearTop: nearTop)
         }
     }
     func viewportSize(_ size: CGSize) -> CGSize {
@@ -775,7 +750,6 @@ final class SafariView: NSView {
         window.setContentSize(setupSize)
         window.center()
         canvas.isHidden = true
-        dragBar.isHidden = true
         controls.isHidden = false
         updatePermissionControls()
     }
