@@ -109,6 +109,8 @@ final class SafariView: NSView {
     var displayBounds = CGRect.zero { didSet { updateCrop() } }
     var chromeBottom: CGFloat = 0
     var menuHeight: CGFloat = 0
+    var addressEditing = false
+    var ignoreAddressFocus = false
     var showsToolbar = false
     var sourceRect: CGRect {
         let inset = min(chromeBottom, max(0, displayBounds.height - 1))
@@ -259,7 +261,14 @@ final class SafariView: NSView {
         }
     }
     override func mouseUp(with e: NSEvent) {
-        defer { buttons.remove(CGMouseButton.left.rawValue) }
+        defer {
+            buttons.remove(CGMouseButton.left.rawValue)
+            let point = mapped(convert(e.locationInWindow, from: nil))
+            if point.y >= displayBounds.minY + chromeBottom {
+                addressEditing = false
+                ignoreAddressFocus = true
+            } else { ignoreAddressFocus = false }
+        }
         if let down = pendingDown {
             pendingDown = nil
             if let element = clickableElement(at: pendingPoint) {
@@ -303,7 +312,20 @@ final class SafariView: NSView {
     override func flagsChanged(with e: NSEvent) { forwardKey(e) }
     func forwardKey(_ e: NSEvent) {
         guard inputEnabled else { return }
+        updateAddressEditing(for: e)
         e.cgEvent?.copy()?.postToPid(targetPID)
+    }
+    func updateAddressEditing(for e: NSEvent) {
+        if e.type == .keyDown {
+            if e.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+               e.charactersIgnoringModifiers?.lowercased() == "l" {
+                addressEditing = true
+                ignoreAddressFocus = false
+            } else if [36, 53, 76].contains(e.keyCode), addressEditing {
+                addressEditing = false
+                ignoreAddressFocus = true
+            }
+        }
     }
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
         // Keep the wrapper's escape and quit commands local.
@@ -925,7 +947,10 @@ final class SafariView: NSView {
                 guard let self else { return }
                 if NSRunningApplication(processIdentifier: self.canvas.targetPID) == nil { self.stop(); return }
                 self.canvas.refreshInputWindow()
-                if self.active { self.refreshToolbarCrop() }
+                if self.active {
+                    self.refreshAddressFocus()
+                    self.refreshToolbarCrop()
+                }
                 if let target = self.safariWindow {
                     var role: CFTypeRef?
                     if AXUIElementCopyAttributeValue(target, kAXRoleAttribute as CFString, &role) == .invalidUIElement {
@@ -994,6 +1019,29 @@ final class SafariView: NSView {
               let checked = toolbarChecked(item), checked != visible else { return }
         AXUIElementPerformAction(item, kAXPressAction as CFString)
     }
+    private func refreshAddressFocus() {
+        guard let app = safariApp, let target = safariWindow,
+              let raw = axValue(app, "AXFocusedUIElement") else { return }
+        let field = raw as! AXUIElement
+        let role = axValue(field, "AXRole") as? String
+        var inToolbar = false
+        if role == "AXTextField" || role == "AXComboBox" {
+            var current = field
+            for _ in 0..<16 {
+                if axValue(current, "AXRole") as? String == "AXToolbar" { inToolbar = true }
+                if CFEqual(current, target) { break }
+                guard let parent = axValue(current, "AXParent") else { inToolbar = false; break }
+                current = parent as! AXUIElement
+            }
+            inToolbar = inToolbar && CFEqual(current, target)
+        }
+        if inToolbar {
+            if !canvas.ignoreAddressFocus { canvas.addressEditing = true }
+        } else if role != nil {
+            canvas.ignoreAddressFocus = false
+            if role == "AXWebArea" || role == "AXWindow" { canvas.addressEditing = false }
+        }
+    }
     func refreshToolbarCrop() {
         guard let target = safariWindow else { return }
         let children = axValue(target, "AXChildren") as? [AXUIElement] ?? []
@@ -1045,7 +1093,7 @@ final class SafariView: NSView {
         let mouse = NSEvent.mouseLocation
         guard window.frame.contains(mouse) else {
             if NSEvent.pressedMouseButtons == 0 { setViewerTitleBarVisible(false) }
-            hover.tick(nil)
+            hover.tick(nil, nearTop: canvas.addressEditing)
             return
         }
         let now = ProcessInfo.processInfo.systemUptime
@@ -1072,7 +1120,7 @@ final class SafariView: NSView {
                 point = viewerHit && canvas.imageRect.contains(local) ? canvas.mapped(local) : nil
             }
             canvas.updateHoverCursor(at: point)
-            hover.tick(point, nearTop: nearTop)
+            hover.tick(point, nearTop: nearTop || canvas.addressEditing)
         }
     }
     private func captureConfiguration(_ bounds: CGRect) -> SCStreamConfiguration {
@@ -1190,6 +1238,7 @@ final class SafariView: NSView {
         safariWindow = nil; safariApp = nil
         display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.layer?.contents = nil
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
+        canvas.addressEditing = false; canvas.ignoreAddressFocus = false
         chromeAllowance = 0
         canvas.chromeBottom = 0; canvas.menuHeight = 0; canvas.showsToolbar = false; canvas.updateCrop()
         canvasBottom.constant = 0

@@ -65,8 +65,13 @@ struct HoverIntent {
     private func selectedLayout() -> String? {
         layouts().first(where: { !(axValue($0, "AXMenuItemMarkChar") as? String ?? "").isEmpty }).flatMap { axValue($0, "AXTitle") as? String }
     }
+    private var layoutItems: [String: AXUIElement] = [:]
     func setLayout(_ name: String) throws {
-        guard let item = layouts().first(where: { axValue($0, "AXTitle") as? String == name }),
+        if let cached = layoutItems[name], AXUIElementPerformAction(cached, kAXPressAction as CFString) == .success { return }
+        for item in layouts() {
+            if let title = axValue(item, "AXTitle") as? String { layoutItems[title] = item }
+        }
+        guard let item = layoutItems[name],
               AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else {
             throw Failure.message("Safari's \(name) tab layout is unavailable.")
         }
@@ -89,8 +94,7 @@ struct HoverIntent {
         }
     }
 
-    private func readRows() {
-        guard let (tabs, _) = tabParts() else { rows = []; rowElements = []; return }
+    private func readRows(_ tabs: AXUIElement) {
         (rowElements, rows) = Self.snapshot(tabs)
         lastRows = ProcessInfo.processInfo.systemUptime
     }
@@ -199,9 +203,9 @@ struct HoverIntent {
                         var ready = false
                         for _ in 0..<30 {
                             try Task.checkCancellation()
-                            if let (_, splitter) = tabParts() {
+                            if let (tabs, splitter) = tabParts() {
                                 try axSet(splitter, "AXValue", NSNumber(value: width))
-                                readRows()
+                                readRows(tabs)
                                 if !rows.isEmpty { ready = true; break }
                             }
                             try await Task.sleep(nanoseconds: 16_000_000)

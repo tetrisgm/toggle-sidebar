@@ -30,6 +30,27 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
             require(delegate.window.styleMask.contains(.titled) == visible, "title bar visibility")
             require(delegate.window.frame == frame && delegate.canvas.bounds.size == viewport, "revealing the title bar resized the viewport")
         }
+        let canvas = delegate.canvas
+        let element = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
+        let hover = SafariHover(window: element, app: element, bounds: CGRect(x: 0, y: 0, width: 1200, height: 800))
+        hover.onToolbar = { canvas.showsToolbar = $0 }
+        func key(_ code: UInt16, _ chars: String, _ flags: NSEvent.ModifierFlags = []) {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: 0, windowNumber: 0, context: nil, characters: chars,
+                charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!
+            canvas.updateAddressEditing(for: event)
+        }
+        for dismissal: UInt16 in [53, 36] {
+            key(37, "l", .command)
+            for depth in [180, 300, 550] {
+                hover.tick(CGPoint(x: 600, y: depth), nearTop: canvas.addressEditing)
+                require(canvas.showsToolbar, "address editing lost toolbar at depth "+String(depth))
+            }
+            key(dismissal, "")
+            hover.tick(CGPoint(x: 600, y: 550), nearTop: canvas.addressEditing)
+            require(!canvas.showsToolbar, "dismissed address field kept toolbar visible")
+        }
+        print("PASS: Command-L holds the toolbar through deep pointer movement until Escape or Return")
         print("PASS: native title bar reveals and hides at a fixed window and viewport size")
         delegate.permissionTimer?.invalidate()
         delegate.window.orderOut(nil)
