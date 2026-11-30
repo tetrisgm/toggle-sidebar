@@ -26,6 +26,7 @@ struct HoverIntent {
     private var stopped = false
     private var transition: Task<Void, Never>?
     private var lastRows: TimeInterval = 0
+    private var rowRefresh: Task<Void, Never>?
     private var shown: Int?
     private var toolbar = false
     private var savedLayout: String?
@@ -90,6 +91,10 @@ struct HoverIntent {
 
     private func readRows() {
         guard let (tabs, _) = tabParts() else { rows = []; rowElements = []; return }
+        (rowElements, rows) = Self.snapshot(tabs)
+        lastRows = ProcessInfo.processInfo.systemUptime
+    }
+    private nonisolated static func snapshot(_ tabs: AXUIElement) -> ([AXUIElement], [CGRect]) {
         let children = axValue(tabs, "AXChildren") as? [AXUIElement] ?? []
         var elements: [AXUIElement] = []
         var frames: [CGRect] = []
@@ -99,12 +104,23 @@ struct HoverIntent {
             guard code == .success, let values = raw as? [Any], values.count == 3 else { continue }
             guard values[0] as? String == "AXRadioButton" else { continue }
             let pointValue = values[1] as CFTypeRef, sizeValue = values[2] as CFTypeRef
-            guard CFGetTypeID(pointValue) == AXValueGetTypeID(), CFGetTypeID(sizeValue) == AXValueGetTypeID() else { rows = []; rowElements = []; return }
+            guard CFGetTypeID(pointValue) == AXValueGetTypeID(), CFGetTypeID(sizeValue) == AXValueGetTypeID() else { return ([], []) }
             var point = CGPoint.zero; var size = CGSize.zero
-            guard AXValueGetValue(pointValue as! AXValue, .cgPoint, &point), AXValueGetValue(sizeValue as! AXValue, .cgSize, &size), size.height > 0 else { rows = []; rowElements = []; return }
+            guard AXValueGetValue(pointValue as! AXValue, .cgPoint, &point), AXValueGetValue(sizeValue as! AXValue, .cgSize, &size), size.height > 0 else { return ([], []) }
             elements.append(el); frames.append(CGRect(origin: point, size: size))
         }
-        rowElements = elements; rows = frames; lastRows = ProcessInfo.processInfo.systemUptime
+        return (elements, frames)
+    }
+    private func refreshRows() {
+        guard rowRefresh == nil, let (tabs, _) = tabParts() else { return }
+        rowRefresh = Task { @MainActor [weak self] in
+            let result = await Task.detached { Self.snapshot(tabs) }.value
+            guard let self, !Task.isCancelled else { return }
+            rowRefresh = nil
+            guard revealed, desired, !stopped else { return }
+            (rowElements, rows) = result
+            lastRows = ProcessInfo.processInfo.systemUptime
+        }
     }
     func tick(_ point: CGPoint?, nearTop: Bool = false) {
         guard !stopped, !testing else { return }
@@ -118,7 +134,7 @@ struct HoverIntent {
         if desired {
             if x > max(keep, (rows.map(\.maxX).max() ?? bounds.minX) - bounds.minX) { intent.reset(); request(false); return }
             if revealed, transition == nil {
-                if now - lastRows > 0.4 { readRows() }
+                if now - lastRows > 0.4 { refreshRows() }
                 let hits = rows.enumerated().filter { $0.element.contains(p) }
                 if hits.count == 1 {
                     let index = hits[0].offset + 1
@@ -140,6 +156,7 @@ struct HoverIntent {
     }
     func request(_ visible: Bool) {
         guard !stopped else { return }
+        if !visible { rowRefresh?.cancel(); rowRefresh = nil }
         desired = visible
         guard transition == nil, desired != revealed else { return }
         transition = Task { @MainActor [self] in
@@ -198,6 +215,7 @@ struct HoverIntent {
         diagnostic("PASS viewer hover: Compact removed the vertical column")
     }
     func stop() {
+        rowRefresh?.cancel(); rowRefresh = nil
         stopped = true; desired = false
         transition?.cancel(); transition = nil
         setToolbar(false)

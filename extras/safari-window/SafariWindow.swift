@@ -53,6 +53,8 @@ final class Frames: NSObject, SCStreamOutput {
     weak var view: SafariView?
     var onFrame: (() -> Void)?
     private var samples = 0
+    private let pendingLock = NSLock()
+    private var pendingImage: CGImage?
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
         samples += 1
         if samples <= 3 { diagnostic("sample \(samples) valid=\(buffer.isValid) image=\(buffer.imageBuffer != nil)") }
@@ -61,9 +63,23 @@ final class Frames: NSObject, SCStreamOutput {
         guard attachments?.first?[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
         let image = CIImage(cvPixelBuffer: pixel)
         guard let cg = context.createCGImage(image, from: image.extent) else { return }
+        pendingLock.lock()
+        let needsUpdate = pendingImage == nil
+        pendingImage = cg
+        pendingLock.unlock()
+        guard needsUpdate else { return }
         DispatchQueue.main.async { [weak self] in
-            self?.view?.layer?.contents = cg
-            self?.onFrame?()
+            guard let self else { return }
+            pendingLock.lock()
+            let newest = pendingImage
+            pendingImage = nil
+            pendingLock.unlock()
+            guard let layer = view?.layer else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.contents = newest
+            CATransaction.commit()
+            onFrame?()
         }
     }
     private let context = CIContext(options: [.cacheIntermediates: false])
