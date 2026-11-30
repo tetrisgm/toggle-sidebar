@@ -99,38 +99,7 @@ final class ViewerWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 }
-private final class PointerImageView: NSImageView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
 final class SafariView: NSView {
-    private let pointerImage = PointerImageView()
-    private var pointerHotSpot = NSPoint.zero
-    private var lastShapeUpdate: TimeInterval = 0
-
-    func localPoint(for source: CGPoint) -> CGPoint {
-        let image = imageRect
-        return CGPoint(x: image.minX + (source.x - displayBounds.minX) * image.width / displayBounds.width,
-                       y: image.minY + (source.y - displayBounds.minY) * image.height / displayBounds.height)
-    }
-
-    func drawPointer(at source: CGPoint) {
-        let now = ProcessInfo.processInfo.systemUptime
-        if pointerImage.superview == nil { addSubview(pointerImage) }
-        if now - lastShapeUpdate >= 0.1 || pointerImage.isHidden {
-            let cursor = NSCursor.currentSystem ?? .arrow
-            pointerImage.image = cursor.image
-            pointerImage.setFrameSize(cursor.image.size)
-            pointerHotSpot = cursor.hotSpot
-            lastShapeUpdate = now
-        }
-        let local = localPoint(for: source)
-        pointerImage.setFrameOrigin(NSPoint(x: local.x - pointerHotSpot.x, y: local.y - pointerHotSpot.y))
-        pointerImage.isHidden = false
-    }
-
-    func clearPointer() { pointerImage.isHidden = true }
-
     var targetPID: pid_t = 0
     var targetWindowID: CGWindowID?
     var loggedInputRoutes = Set<CGEventType.RawValue>()
@@ -193,11 +162,45 @@ final class SafariView: NSView {
         }
         postPointerEvent(cg, at: point)
     }
-    var handOffPointer: (() -> Bool)?
-    override func mouseMoved(with e: NSEvent) {
-        guard handOffPointer?() != true else { return }
-        postMouse(e, .mouseMoved, .left)
+    private var cursorLookupPending = false
+    private var lastCursorPoint: CGPoint?
+    private var lastCursorLookup: TimeInterval = 0
+    func updateHoverCursor(at point: CGPoint?) {
+        guard let point else { lastCursorPoint = nil; return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !cursorLookupPending, point != lastCursorPoint || now - lastCursorLookup > 0.5,
+              now - lastCursorLookup > 0.045 else { return }
+        lastCursorPoint = point
+        lastCursorLookup = now
+        cursorLookupPending = true
+        let pid = targetPID
+        DispatchQueue.global(qos: .userInitiated).async {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            var element: AXUIElement?
+            AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &element)
+            var role = ""
+            for _ in 0..<4 {
+                guard let current = element else { break }
+                role = axValue(current, "AXRole") as? String ?? ""
+                if ["AXLink", "AXButton", "AXTextField", "AXTextArea", "AXWebArea"].contains(role) { break }
+                guard let parent = axValue(current, "AXParent") else { break }
+                element = (parent as! AXUIElement)
+            }
+            let cursorRole = role
+            DispatchQueue.main.async {
+                self.cursorLookupPending = false
+                guard self.inputEnabled, let window = self.window, window.isKeyWindow,
+                      self.imageRect.contains(self.convert(window.mouseLocationOutsideOfEventStream, from: nil)) else { return }
+                switch cursorRole {
+                case "AXLink": NSCursor.pointingHand.set()
+                case "AXTextField", "AXTextArea": NSCursor.iBeam.set()
+                default: NSCursor.arrow.set()
+                }
+            }
+        }
     }
+    override func mouseMoved(with e: NSEvent) { postMouse(e, .mouseMoved, .left) }
     private var pendingPress: (element: AXUIElement, down: NSEvent)?
     private func clickableElement(at point: CGPoint) -> AXUIElement? {
         let app = AXUIElementCreateApplication(targetPID)
@@ -444,11 +447,6 @@ final class SafariView: NSView {
             canvas.topAnchor.constraint(equalTo: content.topAnchor),
             canvasBottom
         ])
-        canvas.handOffPointer = { [weak self] in
-            guard let self else { return false }
-            self.hoverTick()
-            return self.nativePointer
-        }
         window.closePinnedTab = { [weak self] in self?.closePinnedTab() ?? false }
         let menu = NSMenu()
         let item = NSMenuItem(); menu.addItem(item)
@@ -927,61 +925,10 @@ final class SafariView: NSView {
         window.makeFirstResponder(canvas)
     }
 
-    private var nativePointer = false
-    private var lastNativePoint: CGPoint?
-    private var returnPoint: CGPoint?
-    private var nativeAppWasActive = false
-
-    private func desktopPoint(for source: CGPoint) -> CGPoint {
-        let local = canvas.localPoint(for: source)
-        let screen = window.convertPoint(toScreen: canvas.convert(local, to: nil))
-        return CGPoint(x: screen.x, y: CGDisplayBounds(CGMainDisplayID()).height - screen.y)
-    }
-
-    private func returnPointer(at source: CGPoint) {
-        let display = canvas.displayBounds
-        guard nativePointer, !display.isEmpty else { return }
-        nativePointer = false
-        canvas.clearPointer()
-        let clamped = CGPoint(x: min(max(source.x, display.minX), display.maxX - 1),
-                              y: min(max(source.y, display.minY), display.maxY - 1))
-        let point = desktopPoint(for: clamped)
-        CGWarpMouseCursorPosition(point)
-        returnPoint = point
-        lastNativePoint = nil
-    }
-
-    private func trackNativePointer(_ hover: SafariHover) -> Bool {
-        guard nativePointer, let point = CGEvent(source: nil)?.location else { return false }
-        let display = canvas.displayBounds
-        let inside = display.contains(point)
-        let safariActive = NSWorkspace.shared.frontmostApplication?.processIdentifier == canvas.targetPID
-        let switchedAway = nativeAppWasActive && !safariActive
-        nativeAppWasActive = safariActive
-        if !inside || !window.isVisible || window.isMiniaturized || switchedAway {
-            returnPointer(at: point)
-            return true
-        }
-        lastNativePoint = point
-        canvas.drawPointer(at: point)
-        if NSEvent.pressedMouseButtons == 0 {
-            let atTop = point.y <= display.minY + 3
-            if atTop || !display.insetBy(dx: 2, dy: 2).contains(point) {
-                returnPointer(at: point)
-                if atTop { setViewerTitleBarVisible(true) }
-                return true
-            }
-            hover.tick(point, nearTop: point.y <= display.minY + 36)
-        }
-        return true
-    }
-
     @objc private func displayDidRefresh(_ link: CADisplayLink) { hoverTick() }
 
     func hoverTick() {
-        guard active, let hover else { return }
-        if trackNativePointer(hover) { return }
-        guard window.isVisible, !window.isMiniaturized else { return }
+        guard active, let hover, window.isVisible, !window.isMiniaturized else { return }
         let mouse = NSEvent.mouseLocation
         guard window.frame.contains(mouse) else {
             if NSEvent.pressedMouseButtons == 0 { setViewerTitleBarVisible(false) }
@@ -1011,27 +958,7 @@ final class SafariView: NSView {
             } else {
                 point = viewerHit && canvas.imageRect.contains(local) ? canvas.mapped(local) : nil
             }
-            if let point, canvas.imageRect.insetBy(dx: 4, dy: 4).contains(local),
-               NSWindow.windowNumber(at: mouse, belowWindowWithWindowNumber: 0) == window.windowNumber,
-               let current = CGEvent(source: nil)?.location {
-                if let returned = returnPoint, hypot(current.x - returned.x, current.y - returned.y) < 6 {
-                    hover.tick(point, nearTop: nearTop)
-                    return
-                }
-                returnPoint = nil
-                if CGWarpMouseCursorPosition(point) == .success {
-                    // The viewer may have been raised from the Dock. Prepare
-                    // Safari as the mouse enters, before the first button-down.
-                    if let safari = NSRunningApplication(processIdentifier: canvas.targetPID), !safari.isActive {
-                        NSApp.yieldActivation(to: safari)
-                        safari.activate(options: [])
-                    }
-                    canvas.drawPointer(at: point)
-                    nativePointer = true
-                    lastNativePoint = point
-                    nativeAppWasActive = NSWorkspace.shared.frontmostApplication?.processIdentifier == canvas.targetPID
-                }
-            }
+            canvas.updateHoverCursor(at: point)
             hover.tick(point, nearTop: nearTop)
         }
     }
@@ -1099,8 +1026,6 @@ final class SafariView: NSView {
         }
     }
     func restore() async {
-        if let lastNativePoint { returnPointer(at: lastNativePoint) }
-        returnPoint = nil
         active = false
         resizeTask?.cancel(); resizeTask = nil
         pointerDisplayLink?.invalidate(); pointerDisplayLink = nil
