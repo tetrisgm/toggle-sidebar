@@ -119,8 +119,19 @@ struct RevealSlide {
     }
 }
 
-private final class SlidingTitleBar: NSView {
-    override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+final class SlidingTitleBar: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit is NSTextField ? self : hit
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            window?.zoom(nil)
+        } else {
+            window?.performDrag(with: event)
+        }
+    }
 }
 
 final class SafariView: NSView {

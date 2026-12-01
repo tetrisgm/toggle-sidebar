@@ -6,7 +6,35 @@ func require(_ condition: @autoclosure () -> Bool, _ message: String = "check fa
     guard condition() else { fputs("FAIL: \(message)\n", stderr); exit(1) }
 }
 
-if CommandLine.arguments.contains("--self-test-onboarding") {
+if CommandLine.arguments.contains("--self-test-title-zoom") {
+    MainActor.assumeIsolated {
+        _ = NSApplication.shared
+        let panel = ViewerWindow(contentRect: NSRect(x: 180, y: 180, width: 800, height: 600),
+                                 styleMask: [.nonactivatingPanel, .closable, .miniaturizable, .resizable],
+                                 backing: .buffered, defer: false)
+        let bar = SlidingTitleBar(frame: NSRect(x: 0, y: 0, width: 800, height: 28))
+        panel.contentView!.addSubview(bar)
+        let label = NSTextField(labelWithString: "Fullscreen Window for Safari")
+        label.frame = NSRect(x: 80, y: 3, width: 640, height: 22)
+        bar.addSubview(label)
+        let button = NSButton(frame: NSRect(x: 8, y: 6, width: 16, height: 16))
+        bar.addSubview(button)
+        require(bar.hitTest(NSPoint(x: 15, y: 14)) === button, "window control intercepted")
+        let initial = panel.frame
+        let area = panel.screen!.visibleFrame
+        for x in [400, 750] {
+            let point = NSPoint(x: x, y: 14)
+            let hit = bar.hitTest(point)
+            require(hit === bar, "double-click missed title bar")
+            let event = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 2, pressure: 1)!
+            hit?.mouseDown(with: event)
+            require(panel.frame == (x == 400 ? area : initial), "unexpected zoom frame: \(panel.frame)")
+        }
+        print("PASS: title double-click fills the available screen and restores the original frame")
+    }
+} else if CommandLine.arguments.contains("--self-test-onboarding") {
     MainActor.assumeIsolated {
         let app = NSApplication.shared
         let delegate = App()
