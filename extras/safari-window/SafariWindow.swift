@@ -395,6 +395,8 @@ final class SafariView: NSView {
     var closing = false
     var terminationReady = false
     var active = false
+    var wakeTask: Task<Void, Never>?
+    var displaysAsleep = false
     var heartbeat: Timer?
     var pointerDisplayLink: CADisplayLink?
     var hover: SafariHover?
@@ -406,6 +408,13 @@ final class SafariView: NSView {
 
     func applicationDidFinishLaunching(_ note: Notification) {
         diagnostic("launched; screen=\(CGPreflightScreenCaptureAccess()) accessibility=\(AXIsProcessTrusted())")
+        let notifications = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification] {
+            notifications.addObserver(self, selector: #selector(displaySleeping), name: name, object: nil)
+        }
+        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification] {
+            notifications.addObserver(self, selector: #selector(displayAwake), name: name, object: nil)
+        }
         window = ViewerWindow(contentRect: NSRect(x: 0, y: 0, width: setupSize.width, height: setupSize.height), styleMask: [.nonactivatingPanel, .titled, .closable, .miniaturizable], backing: .buffered, defer: false)
         window.title = "Fullscreen Window for Safari"
         window.contentMinSize = setupSize
@@ -537,9 +546,9 @@ final class SafariView: NSView {
         dragHelp.isHidden = !needsPermissions || !installed
         startButton.isHidden = !ready || !installed
         startButton.isEnabled = installed && ready && !busy && !active
-        status.isHidden = installed && ready
+        status.isHidden = installed && ready && lastFailure == nil
         if !active && !busy && !controls.isHidden {
-            let size = installed && ready ? readySize : setupSize
+            let size = installed && ready && lastFailure == nil ? readySize : setupSize
             if window.contentMinSize != size {
                 window.contentMinSize = size
                 window.setContentSize(size)
@@ -622,6 +631,7 @@ final class SafariView: NSView {
             status.stringValue = "Allow the remaining permissions before pinning Safari."
             return
         }
+        lastFailure = nil
         diagnostic("pin requested")
         busy = true; startButton.isEnabled = false
         status.stringValue = "Opening Safari Window…"
@@ -945,7 +955,7 @@ final class SafariView: NSView {
         }
         heartbeat = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, !self.displaysAsleep, self.wakeTask == nil else { return }
                 if NSRunningApplication(processIdentifier: self.canvas.targetPID) == nil { self.stop(); return }
                 self.canvas.refreshInputWindow()
                 if self.active {
@@ -1135,6 +1145,50 @@ final class SafariView: NSView {
         configuration.queueDepth = 3; configuration.showsCursor = false
         return configuration
     }
+    @objc private func displaySleeping() {
+        displaysAsleep = true
+        wakeTask?.cancel()
+        wakeTask = nil
+    }
+    @objc private func displayAwake() {
+        displaysAsleep = false
+        guard active, !closing else { return }
+        wakeTask?.cancel()
+        wakeTask = Task { @MainActor in
+            for _ in 0..<20 {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled, active, !closing, let display else { return }
+                let bounds = CGDisplayBounds(display.displayID)
+                guard !busy, resizeTask == nil, CGDisplayIsActive(display.displayID) != 0,
+                      !bounds.isEmpty else { continue }
+                do { try startDisplayCapture(bounds) } catch { continue }
+                detachStream()
+                receivedFrame = false
+                for _ in 0..<12 {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    guard !Task.isCancelled, active, !closing else { return }
+                    if receivedFrame { break }
+                }
+                guard receivedFrame else { continue }
+                canvas.displayBounds = bounds
+                hover?.bounds = bounds
+                canvas.refreshInputWindow()
+                refreshToolbarCrop()
+                scheduleViewportResize()
+                wakeTask = nil
+                diagnostic("capture reattached after interruption")
+                return
+            }
+            wakeTask = nil
+            lastFailure = "Display capture could not resume. Pin Safari again."
+            stop()
+        }
+    }
+    private func detachStream() {
+        let previous = stream
+        stream = nil
+        previous?.stopCapture { _ in }
+    }
     private func startDisplayCapture(_ bounds: CGRect) throws {
         guard let display, let capture = SidebarDisplayCapture(display: display.displayID,
             width: Int(bounds.width * 2), height: Int(bounds.height * 2), queue: frameQueue,
@@ -1211,8 +1265,8 @@ final class SafariView: NSView {
         Task { @MainActor in
             await restore()
             status.stringValue = lastFailure ?? "Safari restored. The temporary display has been removed."
-            lastFailure = nil
-            busy = false; startButton.isEnabled = true
+            busy = false
+            updatePermissionControls()
         }
     }
     func restore() async {
@@ -1224,7 +1278,8 @@ final class SafariView: NSView {
         canvas.releaseButtons(); canvas.inputEnabled = false
         displayCapture?.stop(); displayCapture = nil
         frames.onFrame = nil
-        if let stream { try? await stream.stopCapture() }; stream = nil
+        wakeTask?.cancel(); wakeTask = nil
+        detachStream()
         if let target = safariWindow {
             if let savedToolbar { setToolbarVisible(savedToolbar) }
             savedToolbar = nil
@@ -1255,9 +1310,11 @@ final class SafariView: NSView {
         updatePermissionControls()
     }
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
+        let source = ObjectIdentifier(stream)
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.active else { return }
-            self.lastFailure = "Capture stopped: \(error.localizedDescription)"; self.stop()
+            guard let self, self.active, self.stream.map(ObjectIdentifier.init) == source, !self.displaysAsleep else { return }
+            diagnostic("capture interrupted: \(error.localizedDescription)")
+            self.displayAwake()
         }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
