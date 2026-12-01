@@ -102,6 +102,27 @@ final class ViewerWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 }
+// Drive rendering and hit testing from the same sampled position.
+struct RevealSlide {
+    private var start: CGFloat = 0
+    private var began: TimeInterval = 0
+    private(set) var target: CGFloat = 0
+    func value(at time: TimeInterval) -> CGFloat {
+        let t = CGFloat(min(1, max(0, (time - began) / 0.18)))
+        return start + (target - start) * t * t * (3 - 2 * t)
+    }
+    mutating func move(to end: CGFloat, at time: TimeInterval) {
+        guard target != end else { return }
+        start = value(at: time)
+        began = time
+        target = end
+    }
+}
+
+private final class SlidingTitleBar: NSView {
+    override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+}
+
 final class SafariView: NSView {
     var targetPID: pid_t = 0
     var targetWindowID: CGWindowID?
@@ -112,9 +133,11 @@ final class SafariView: NSView {
     var addressEditing = false
     var ignoreAddressFocus = false
     var showsToolbar = false
+    var toolbarProgress: CGFloat = 0
+    var titleOffset: CGFloat = 0
     var sourceRect: CGRect {
         let inset = min(chromeBottom, max(0, displayBounds.height - 1))
-        return CGRect(x: displayBounds.minX, y: displayBounds.minY + (showsToolbar ? min(menuHeight, inset) : inset),
+        return CGRect(x: displayBounds.minX, y: displayBounds.minY + (inset - toolbarProgress * (inset - min(menuHeight, inset))),
                       width: displayBounds.width, height: displayBounds.height - inset)
     }
     var panelWidth: CGFloat = 0 { didSet { updateCrop() } }
@@ -146,7 +169,7 @@ final class SafariView: NSView {
         guard sourceRect.width > 0, sourceRect.height > 0 else { return .zero }
         let scale = min(bounds.width / sourceRect.width, bounds.height / sourceRect.height)
         let size = CGSize(width: sourceRect.width * scale, height: sourceRect.height * scale)
-        return CGRect(x: panelWidth, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+        return CGRect(x: panelWidth, y: titleOffset + (bounds.height - size.height) / 2, width: size.width, height: size.height)
     }
     func mapped(_ point: NSPoint) -> CGPoint {
         let rect = imageRect
@@ -561,6 +584,11 @@ final class SafariView: NSView {
     let tabPreview = TabPreview()
     let expandedTabs = TabPreview()
     let tabsScroll = NSScrollView()
+    private let slidingTitle = SlidingTitleBar()
+    private var leftSlide = RevealSlide()
+    private var toolbarSlide = RevealSlide()
+    private var titleSlide = RevealSlide()
+    private let titleHeight: CGFloat = 28
     var hover: SafariHover?
     var lastHitCheck: TimeInterval = 0
     var viewerHit = false
@@ -651,6 +679,24 @@ final class SafariView: NSView {
         canvas.layer?.masksToBounds = true
         canvas.captureLayer.contentsGravity = .resize
         canvas.layer?.addSublayer(canvas.captureLayer)
+        slidingTitle.wantsLayer = true
+        slidingTitle.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        let label = NSTextField(labelWithString: window.title)
+        label.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        label.alignment = .center
+        label.frame = NSRect(x: 80, y: 4, width: max(0, canvas.bounds.width - 160), height: 20)
+        label.autoresizingMask = [.width]
+        slidingTitle.frame = NSRect(x: 0, y: -titleHeight, width: canvas.bounds.width, height: titleHeight)
+        slidingTitle.autoresizingMask = [.width]
+        slidingTitle.addSubview(label)
+        for (index, type) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
+            guard let button = NSWindow.standardWindowButton(type, for: [.titled, .closable, .miniaturizable, .resizable]) else { continue }
+            button.setFrameOrigin(NSPoint(x: 8 + 20 * index, y: 7))
+            button.target = window
+            button.action = [#selector(NSWindow.performClose(_:)), #selector(NSWindow.miniaturize(_:)), #selector(NSWindow.zoom(_:))][index]
+            slidingTitle.addSubview(button)
+        }
+        canvas.addSubview(slidingTitle)
         canvas.isHidden = true
         for view in [controls!, canvas] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -1062,7 +1108,9 @@ final class SafariView: NSView {
         hover.onPanel = { [weak self] visible in
             guard let self else { return }
             if visible, let id = canvas.targetWindowID {
-                tabsScroll.frame = CGRect(x: 0, y: 0, width: 240, height: canvas.bounds.height)
+                leftSlide.move(to: 1, at: CACurrentMediaTime())
+                if tabsScroll.superview != nil { return }
+                tabsScroll.frame = CGRect(x: canvas.panelWidth - 240, y: 0, width: 240, height: canvas.bounds.height)
                 tabsScroll.autoresizingMask = [.height]
                 tabsScroll.hasVerticalScroller = true
                 tabsScroll.scrollerStyle = .overlay
@@ -1072,13 +1120,13 @@ final class SafariView: NSView {
                 guard expandedTabs.superview != nil else { return }
                 document.frame.size.height = max(canvas.bounds.height, expandedTabs.fittingSize.height + 4)
                 tabsScroll.documentView = document
-                canvas.addSubview(tabsScroll)
+                canvas.addSubview(tabsScroll, positioned: .below, relativeTo: slidingTitle)
                 document.scroll(NSPoint(x: 0, y: document.bounds.height - tabsScroll.bounds.height))
-                canvas.panelWidth = 240
+
             } else {
-                canvas.panelWidth = 0
+                leftSlide.move(to: 0, at: CACurrentMediaTime())
                 expandedTabs.trackPointer(nil, in: canvas)
-                tabsScroll.removeFromSuperview()
+
             }
         }
         canvas.willMiddleClickLink = { [weak self, weak hover] in
@@ -1153,7 +1201,7 @@ final class SafariView: NSView {
         hover.bounds = bounds
         hover.onToolbar = { [weak self] visible in
             self?.canvas.showsToolbar = visible
-            self?.canvas.updateCrop()
+            self?.toolbarSlide.move(to: visible ? 1 : 0, at: CACurrentMediaTime())
             if visible { self?.refreshToolbarCrop() }
         }
         refreshToolbarCrop()
@@ -1440,23 +1488,27 @@ final class SafariView: NSView {
         window.invalidateShadow()
     }
     func setViewerTitleBarVisible(_ visible: Bool) {
-        guard window.styleMask.contains(.titled) != visible else { return }
-        let frame = window.frame
-        if visible {
-            window.styleMask.insert(.titled)
-        } else {
-            window.styleMask.remove(.titled)
+        titleSlide.move(to: visible ? 1 : 0, at: CACurrentMediaTime())
+    }
+
+    func sampleReveals(at time: TimeInterval) {
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let width = tabsScroll.superview == nil ? 0 : 240 * (reduce ? leftSlide.target : leftSlide.value(at: time))
+        let progress = reduce ? toolbarSlide.target : toolbarSlide.value(at: time)
+        let title = titleHeight * (reduce ? titleSlide.target : titleSlide.value(at: time))
+        if canvas.panelWidth != width || canvas.toolbarProgress != progress || canvas.titleOffset != title {
+            canvas.titleOffset = title
+            canvas.toolbarProgress = progress
+            canvas.panelWidth = width
+            slidingTitle.setFrameOrigin(NSPoint(x: 0, y: title - titleHeight))
+            tabsScroll.setFrameOrigin(NSPoint(x: width - 240, y: 0))
         }
-        updateWindowCorners()
-        // Clip the bottom while the title bar is showing so Safari keeps its viewport.
-        canvasBottom.constant = frame.height - window.contentRect(forFrameRect: frame).height
-        window.setFrame(frame, display: true)
-        window.contentView?.layoutSubtreeIfNeeded()
-        window.makeFirstResponder(canvas)
+        if width == 0 && leftSlide.target == 0 && tabsScroll.superview != nil { tabsScroll.removeFromSuperview() }
     }
 
     @objc private func displayDidRefresh(_ link: CADisplayLink) {
         hoverTick()
+        sampleReveals(at: CACurrentMediaTime())
         guard hover?.testing != true else { return }
         let mouse = NSEvent.mouseLocation
         let local = canvas.convert(window.convertPoint(fromScreen: mouse), from: nil)
@@ -1479,11 +1531,11 @@ final class SafariView: NSView {
         }
         if NSEvent.pressedMouseButtons == 0 {
             let distance = window.frame.maxY - mouse.y
-            let threshold: CGFloat = window.styleMask.contains(.titled) ? canvasBottom.constant + 110 : 52
+            let threshold: CGFloat = titleSlide.target > 0 ? titleHeight + 110 : 52
             // Adding the title bar can temporarily change which AppKit window wins hit testing.
             // Once revealed, use the outer window geometry until the pointer leaves the bars.
             let overOpenList = canvas.panelWidth > 0 && mouse.x - window.frame.minX < canvas.panelWidth
-            let nearTop = distance <= (overOpenList ? 3 : threshold) && (viewerHit || window.styleMask.contains(.titled))
+            let nearTop = distance <= (overOpenList ? 3 : threshold) && (viewerHit || titleSlide.target > 0)
             setViewerTitleBarVisible(nearTop)
             let local = canvas.convert(window.convertPoint(fromScreen: mouse), from: nil)
             let point: CGPoint?
@@ -1668,6 +1720,8 @@ final class SafariView: NSView {
         canvas.addressEditing = false; canvas.ignoreAddressFocus = false
         chromeAllowance = 0
         canvas.chromeBottom = 0; canvas.menuHeight = 0; canvas.showsToolbar = false; canvas.updateCrop()
+        leftSlide = RevealSlide(); toolbarSlide = RevealSlide(); titleSlide = RevealSlide()
+        sampleReveals(at: CACurrentMediaTime())
         canvasBottom.constant = 0
         window.styleMask = [.nonactivatingPanel, .titled, .closable, .miniaturizable]
         updateWindowCorners()

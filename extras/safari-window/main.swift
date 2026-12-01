@@ -27,7 +27,8 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
         let viewport = delegate.canvas.bounds.size
         for visible in [true, false] {
             delegate.setViewerTitleBarVisible(visible)
-            require(delegate.window.styleMask.contains(.titled) == visible, "title bar visibility")
+            delegate.sampleReveals(at: CACurrentMediaTime() + 1)
+            require((delegate.canvas.titleOffset > 0) == visible, "title bar visibility")
             require(delegate.window.frame == frame && delegate.canvas.bounds.size == viewport, "revealing the title bar resized the viewport")
         }
         print("PASS: native title bar reveals and hides at a fixed window and viewport size")
@@ -43,7 +44,7 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
         canvas.chromeBottom = 114
         let element = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
         let hover = SafariHover(window: element, app: element, bounds: CGRect(x: 0, y: 0, width: 1200, height: 800))
-        hover.onToolbar = { canvas.showsToolbar = $0 }
+        hover.onToolbar = { canvas.showsToolbar = $0; canvas.toolbarProgress = $0 ? 1 : 0 }
         func key(_ code: UInt16, _ chars: String, _ flags: NSEvent.ModifierFlags = []) {
             let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
                 timestamp: 0, windowNumber: 0, context: nil, characters: chars,
@@ -134,6 +135,7 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
         view.menuHeight = 30
         for visible in [false, true, false, true] {
             view.showsToolbar = visible
+            view.toolbarProgress = visible ? 1 : 0
             let top: CGFloat = visible ? 30 : 82
             require(view.imageRect == view.bounds)
             require(view.mapped(.zero) == CGPoint(x: 2560, y: top))
@@ -152,6 +154,19 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
             require(view.mapped(CGPoint(x: middle.x + offset, y: middle.y)) == source, "panel displaced click target")
         }
         print("PASS: opening and closing tab list translates capture and clicks without scaling")
+        var slide = RevealSlide()
+        slide.move(to: 1, at: 1)
+        let half = slide.value(at: 1.09)
+        require(abs(half - 0.5) < 0.001)
+        slide.move(to: 0, at: 1.09)
+        require(slide.value(at: 1.09) == half && slide.value(at: 2) == 0)
+        view.panelWidth = 240 * half
+        view.titleOffset = 28 * half
+        view.toolbarProgress = half
+        view.updateCrop()
+        require(abs(view.captureLayer.frame.minX - view.imageRect.minX) < 0.001 && abs(view.captureLayer.frame.minY - view.imageRect.minY) < 0.001 && view.mapped(view.imageRect.origin) == view.sourceRect.origin, "mid-slide mapping")
+        require(abs(view.sourceRect.minY - 56) < 0.001)
+        print("PASS: midpoint crop and input geometry agree, reversal is continuous")
         view.targetPID = 42
         view.targetWindowID = 10
         func window(_ id: Int, _ pid: Int, _ frame: CGRect) -> [String: Any] {
