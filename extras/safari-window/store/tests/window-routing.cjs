@@ -9,6 +9,7 @@ async function check(existingSource, honorsTabId, remainingTabs) {
     let clicked;
     let nextId = 4;
     const browser = {
+        runtime: { getURL: name => require.resolve("../Extension/" + name) },
         windows: {
             get: async id => { if (!windows.has(id)) throw Error("closed"); return windows.get(id); },
             create: async options => {
@@ -44,7 +45,9 @@ async function check(existingSource, honorsTabId, remainingTabs) {
             setBadgeText: async ({ text }) => assert.equal(text, "")
         }
     };
-    vm.runInNewContext(fs.readFileSync(require.resolve("../Extension/background.js"), "utf8"), { browser, console });
+    vm.runInNewContext(fs.readFileSync(require.resolve("../Extension/background.js"), "utf8"), {
+        browser, console, WebAssembly, fetch: async path => ({ arrayBuffer: () => fs.readFileSync(path) })
+    });
     await clicked({ ...tab });
     assert.equal(windows.get(tab.windowId).type, "popup");
     if (!existingSource) windows.delete(3);

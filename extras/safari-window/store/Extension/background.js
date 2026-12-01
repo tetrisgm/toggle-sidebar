@@ -2,38 +2,56 @@
 const pending = new Set();
 const originKey = id => "source-" + id;
 
-async function toggleWindow(tab) {
-    const source = await browser.windows.get(tab.windowId);
-    const returning = source.type === "popup";
-    const key = originKey(source.id);
-    if (returning) {
-        const saved = (await browser.storage.session.get(key))[key];
-        // Earlier installs stored the window ID alone.
-        const originalId = Number.isInteger(saved) ? saved : saved?.windowId;
-        if (Number.isInteger(originalId)) {
-            const original = await browser.windows.get(originalId).catch(() => null);
-            if (original && original.type === "normal" && original.incognito === source.incognito) {
-                const count = (await browser.tabs.query({ windowId: originalId })).length;
-                const index = Number.isInteger(saved?.index) ? Math.min(saved.index, count) : -1;
-                await browser.tabs.move(tab.id, { windowId: originalId, index });
-                await browser.tabs.update(tab.id, { active: true });
-                await browser.windows.update(originalId, { focused: true });
-                return;
-            }
-        }
+let modulePromise;
+function routingModule() {
+    if (!modulePromise) {
+        modulePromise = fetch(browser.runtime.getURL("routing.wasm"))
+            .then(response => response.arrayBuffer())
+            .then(bytes => WebAssembly.instantiate(bytes))
+            .then(result => result.instance.exports)
+            .catch(error => { modulePromise = undefined; throw error; });
     }
+    return modulePromise;
+}
 
-    const position = { windowId: source.id, index: tab.index };
-    const type = returning ? "normal" : "popup";
-    const created = await browser.windows.create({ type, tabId: tab.id, incognito: source.incognito });
-    const moved = await browser.tabs.get(tab.id);
-    if (moved.windowId !== created.id) {
-        // Older Safari versions can ignore tabId. Move the existing tab without
-        // reloading its URL or closing any other tab in the destination.
-        await browser.tabs.move(tab.id, { windowId: created.id, index: 0 });
+async function toggleWindow(tab) {
+    const routing = await routingModule();
+    let source, saved, originalId, created, count;
+    let enteringCompact = false;
+    const create = type => browser.windows.create({ type, tabId: tab.id, incognito: source.incognito });
+    // The order matches Step in rust/routing.rs. Each operation returns its observation to Rust.
+    const operations = [
+        async function inspect() {
+            source = await browser.windows.get(tab.windowId);
+            enteringCompact = source.type !== "popup";
+            return !enteringCompact;
+        },
+        async function readOrigin() {
+            const key = originKey(source.id);
+            saved = (await browser.storage.session.get(key))[key];
+            originalId = Number.isInteger(saved) ? saved : saved?.windowId;
+            return Number.isInteger(originalId);
+        },
+        async function inspectOrigin() {
+            const original = await browser.windows.get(originalId).catch(() => null);
+            return original?.type === "normal" && original.incognito === source.incognito;
+        },
+        async function countTabs() { count = (await browser.tabs.query({ windowId: originalId })).length; },
+        () => browser.tabs.move(tab.id, { windowId: originalId, index: routing.restore_index(saved?.index ?? -1, count) }),
+        () => browser.tabs.update(tab.id, { active: true }),
+        () => browser.windows.update(originalId, { focused: true }),
+        async function createCompact() { created = await create("popup"); },
+        async function createRegular() { created = await create("normal"); },
+        async function checkMove() { return (await browser.tabs.get(tab.id)).windowId === created.id; },
+        () => browser.tabs.move(tab.id, { windowId: created.id, index: 0 }),
+        () => browser.storage.session.set({ [originKey(created.id)]: { windowId: source.id, index: tab.index } }),
+        () => browser.tabs.update(tab.id, { active: true })
+    ];
+    let step = routing.next(-1, false, false);
+    while (step !== operations.length) {
+        const observation = await operations[step]();
+        step = routing.next(step, Boolean(observation), enteringCompact);
     }
-    if (!returning) await browser.storage.session.set({ [originKey(created.id)]: position });
-    await browser.tabs.update(tab.id, { active: true });
 }
 
 browser.windows.onRemoved.addListener(id => browser.storage.session.remove(originKey(id)));
