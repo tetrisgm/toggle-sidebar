@@ -3,6 +3,8 @@ import ScreenCaptureKit
 import CoreMedia
 import CoreVideo
 import VideoToolbox
+import Metal
+import QuartzCore
 
 let diagnosticURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/safari-window.log")
 func diagnostic(_ text: String) {
@@ -49,6 +51,45 @@ func sizeOf(_ e: AXUIElement) -> CGSize? {
     return AXValueGetValue(raw as! AXValue, .cgSize, &s) ? s : nil
 }
 
+// Both capture backends supply BGRA IOSurfaces. Wrap the surface as a texture
+// and copy on the GPU. The producer owns the source until the command finishes.
+final class MetalPresenter {
+    let layer = CAMetalLayer()
+    let device: MTLDevice
+    let commands: MTLCommandQueue
+    init?() {
+        guard let device = MTLCreateSystemDefaultDevice(), let commands = device.makeCommandQueue() else { return nil }
+        self.device = device
+        self.commands = commands
+        layer.device = device
+        layer.pixelFormat = .bgra8Unorm
+        layer.framebufferOnly = false
+        layer.maximumDrawableCount = 2
+        layer.contentsGravity = .resize
+        layer.isOpaque = true
+    }
+    func submit(_ pixel: CVPixelBuffer, completion: @escaping (Bool) -> Void) -> Bool {
+        guard CVPixelBufferGetPixelFormatType(pixel) == kCVPixelFormatType_32BGRA,
+              let surface = CVPixelBufferGetIOSurface(pixel)?.takeUnretainedValue() else { return false }
+        let w = CVPixelBufferGetWidth(pixel), h = CVPixelBufferGetHeight(pixel)
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+        desc.storageMode = .shared
+        guard let source = device.makeTexture(descriptor: desc, iosurface: surface, plane: 0) else { return false }
+        let size = CGSize(width: w, height: h)
+        if layer.drawableSize != size { layer.drawableSize = size }
+        let space = CVImageBufferGetColorSpace(pixel)?.takeUnretainedValue() ?? CGColorSpace(name: CGColorSpace.sRGB)
+        if layer.colorspace != space { layer.colorspace = space }
+        guard let drawable = layer.nextDrawable(), drawable.texture.width == w, drawable.texture.height == h,
+              let cmd = commands.makeCommandBuffer(), let blit = cmd.makeBlitCommandEncoder() else { return false }
+        blit.copy(from: source, to: drawable.texture)
+        blit.endEncoding()
+        cmd.present(drawable)
+        cmd.addCompletedHandler { result in withExtendedLifetime(pixel) { completion(result.status == .completed) } }
+        cmd.commit()
+        return true
+    }
+}
+
 // The stream renders on its own queue; only layer assignment goes to the main queue.
 final class Frames: NSObject, SCStreamOutput {
     weak var view: SafariView?
@@ -58,7 +99,8 @@ final class Frames: NSObject, SCStreamOutput {
     private let queue: DispatchQueue
     private var awaitingPresentation = false
     private var newestPixel: CVPixelBuffer?
-    init(queue: DispatchQueue) { self.queue = queue }
+    let metal: MetalPresenter?
+    init(queue: DispatchQueue, metal: MetalPresenter?) { self.queue = queue; self.metal = metal }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
         samples += 1
@@ -74,26 +116,43 @@ final class Frames: NSObject, SCStreamOutput {
             newestPixel = pixel
             return
         }
-        var image: CGImage?
-        guard VTCreateCGImageFromCVPixelBuffer(pixel, options: nil, imageOut: &image) == noErr,
-              let image else { return }
         awaitingPresentation = true
+        if let metal, metal.submit(pixel, completion: { [weak self] success in
+            guard let self else { return }
+            if success { self.finish(nil) }
+            else { self.queue.async { self.presentImage(pixel) } }
+        }) { return }
+        presentImage(pixel)
+    }
+    private func presentImage(_ pixel: CVPixelBuffer) {
+        var image: CGImage?
+        if VTCreateCGImageFromCVPixelBuffer(pixel, options: nil, imageOut: &image) == noErr, let image {
+            finish(image)
+        } else { drain() }
+    }
+    private func drain() {
+        awaitingPresentation = false
+        if let pixel = newestPixel { newestPixel = nil; present(pixel) }
+    }
+    private var reportedBackend: Bool?
+    private func finish(_ fallback: CGImage?) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if let layer = view?.captureLayer {
+            if let view {
+                let gpu = fallback == nil
+                if reportedBackend != gpu {
+                    diagnostic(gpu ? "Metal frame presented" : "CGImage fallback frame presented")
+                    reportedBackend = gpu
+                }
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
-                layer.contents = image
+                if let fallback { view.captureLayer.contents = fallback }
+                else if view.captureLayer.contents != nil { view.captureLayer.contents = nil }
+                if let layer = metal?.layer, layer.isHidden == gpu { layer.isHidden = !gpu }
                 CATransaction.commit()
                 onFrame?()
             }
-            queue.async { [self] in
-                self.awaitingPresentation = false
-                if let newestPixel = self.newestPixel {
-                    self.newestPixel = nil
-                    self.present(newestPixel)
-                }
-            }
+            queue.async { self.drain() }
         }
     }
 }
@@ -164,6 +223,7 @@ final class SafariView: NSView {
     }
     var panelWidth: CGFloat = 0 { didSet { updateCrop() } }
     let captureLayer = CALayer()
+    let metal = MetalPresenter()
     override func layout() {
         super.layout()
         updateCrop()
@@ -173,6 +233,11 @@ final class SafariView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         captureLayer.frame = imageRect
+        if let layer = metal?.layer {
+            let scale = imageRect.height / sourceRect.height
+            layer.frame = CGRect(x: 0, y: -(sourceRect.minY - displayBounds.minY) * scale,
+                                 width: imageRect.width, height: displayBounds.height * scale)
+        }
         captureLayer.contentsRect = CGRect(x: 0, y: (sourceRect.minY - displayBounds.minY) / displayBounds.height,
                                      width: 1, height: sourceRect.height / displayBounds.height)
         CATransaction.commit()
@@ -652,7 +717,7 @@ final class SafariView: NSView {
     let stopButton = NSButton(title: "Restore Safari", target: nil, action: nil)
     let canvas = SafariView()
     var displayCapture: SidebarDisplayCapture?
-    lazy var frames = Frames(queue: frameQueue)
+    lazy var frames = Frames(queue: frameQueue, metal: canvas.metal)
     private var promotion: Task<Void, Never>?
     private var promotedFrames: Frames?
     private var retryCaptureAfter: TimeInterval = 0
@@ -787,6 +852,8 @@ final class SafariView: NSView {
         canvas.wantsLayer = true
         canvas.layer?.backgroundColor = NSColor.black.cgColor
         canvas.layer?.masksToBounds = true
+        canvas.captureLayer.masksToBounds = true
+        if let layer = canvas.metal?.layer { canvas.captureLayer.addSublayer(layer) }
         canvas.captureLayer.contentsGravity = .resize
         canvas.layer?.addSublayer(canvas.captureLayer)
         slidingTitle.wantsLayer = true
@@ -1345,7 +1412,8 @@ final class SafariView: NSView {
                 document.frame.size.height = max(canvas.bounds.height, expandedTabs.fittingSize.height + 4)
                 tabsScroll.documentView = document
                 canvas.addSubview(tabsScroll, positioned: .below, relativeTo: slidingTitle)
-                document.scroll(NSPoint(x: 0, y: document.bounds.height - tabsScroll.bounds.height))
+                document.layoutSubtreeIfNeeded()
+                expandedTabs.scrollSelectionIntoView()
 
             } else {
                 leftSlide.move(to: 0, at: CACurrentMediaTime())
@@ -2193,7 +2261,7 @@ final class SafariView: NSView {
                 guard !Task.isCancelled, self.display === display,
                       let screen = content.displays.first(where: { $0.displayID == display.displayID }) else { return }
                 let bounds = canvas.displayBounds
-                let output = Frames(queue: frameQueue)
+                let output = Frames(queue: frameQueue, metal: canvas.metal)
                 output.view = canvas
                 var ready = false
                 output.onFrame = { ready = true }

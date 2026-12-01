@@ -88,9 +88,11 @@ struct TabSnapshot {
         let newURLs = tabs.urls, newTitles = tabs.titles
         let capacity = max(1, Int((canvas.bounds.height - 20) / 28))
         let first = expanded ? 1 : max(1, newURLs.count - capacity + 1)
+        let changedSelection = selectedIndex != tabs.selected
         selectedIndex = tabs.selected
         if superview === canvas, pinnedID == windowID, self.expanded == expanded,
            displayedURLs == newURLs, displayedTitles == newTitles, (arrangedSubviews.first as? NSButton)?.tag == first {
+            if changedSelection { updateSelection(); if expanded { scrollSelectionIntoView() } }
             return
         }
         displayedURLs = newURLs
@@ -157,6 +159,7 @@ struct TabSnapshot {
             add.widthAnchor.constraint(equalToConstant: 230).isActive = true
             add.heightAnchor.constraint(equalToConstant: 24).isActive = true
         }
+        updateSelection()
         pinnedID = windowID
         if superview == nil {
             canvas.addSubview(self)
@@ -170,6 +173,17 @@ struct TabSnapshot {
         }
     }
 
+    private func updateSelection() {
+        for case let button as NSButton in arrangedSubviews where button.tag > 0 {
+            let selected = button.tag == selectedIndex
+            button.wantsLayer = true
+            button.layer?.cornerRadius = 5
+            button.layer?.backgroundColor = selected ? NSColor.controlAccentColor.withAlphaComponent(0.32).cgColor : nil
+            button.layer?.borderWidth = selected ? 1 : 0
+            button.layer?.borderColor = NSColor.controlAccentColor.cgColor
+            button.setAccessibilitySelected(selected)
+        }
+    }
     private var selectedIndex = 0
     func scrollSelectionIntoView() {
         guard selectedIndex > 0, let row = arrangedSubviews.first(where: { $0.tag == selectedIndex }) else { return }
@@ -214,6 +228,8 @@ struct TabSnapshot {
     private var pinnedID: CGWindowID = 0
     @objc private func selectTab(_ sender: NSButton) {
         let script = NSAppleScript(source: "tell application id \"com.apple.Safari\"\nset w to window id \(pinnedID)\nset current tab of w to tab \(sender.tag) of w\nend tell")
-        script?.executeAndReturnError(nil)
+        var error: NSDictionary?
+        script?.executeAndReturnError(&error)
+        if error == nil { selectedIndex = sender.tag; updateSelection() }
     }
 }
