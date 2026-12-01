@@ -1,4 +1,4 @@
-// Store only Safari window IDs. URLs, titles and page contents stay in Safari.
+// Store only the originating Safari window and tab position. URLs, titles and page contents stay in Safari.
 const pending = new Set();
 const originKey = id => "source-" + id;
 
@@ -7,11 +7,15 @@ async function toggleWindow(tab) {
     const returning = source.type === "popup";
     const key = originKey(source.id);
     if (returning) {
-        const originalId = (await browser.storage.session.get(key))[key];
+        const saved = (await browser.storage.session.get(key))[key];
+        // Earlier installs stored the window ID alone.
+        const originalId = Number.isInteger(saved) ? saved : saved?.windowId;
         if (Number.isInteger(originalId)) {
             const original = await browser.windows.get(originalId).catch(() => null);
             if (original && original.type === "normal" && original.incognito === source.incognito) {
-                await browser.tabs.move(tab.id, { windowId: originalId, index: -1 });
+                const count = (await browser.tabs.query({ windowId: originalId })).length;
+                const index = Number.isInteger(saved?.index) ? Math.min(saved.index, count) : -1;
+                await browser.tabs.move(tab.id, { windowId: originalId, index });
                 await browser.tabs.update(tab.id, { active: true });
                 await browser.windows.update(originalId, { focused: true });
                 return;
@@ -19,6 +23,7 @@ async function toggleWindow(tab) {
         }
     }
 
+    const position = { windowId: source.id, index: tab.index };
     const type = returning ? "normal" : "popup";
     const created = await browser.windows.create({ type, tabId: tab.id, incognito: source.incognito });
     const moved = await browser.tabs.get(tab.id);
@@ -27,7 +32,7 @@ async function toggleWindow(tab) {
         // reloading its URL or closing any other tab in the destination.
         await browser.tabs.move(tab.id, { windowId: created.id, index: 0 });
     }
-    if (!returning) await browser.storage.session.set({ [originKey(created.id)]: source.id });
+    if (!returning) await browser.storage.session.set({ [originKey(created.id)]: position });
     await browser.tabs.update(tab.id, { active: true });
 }
 

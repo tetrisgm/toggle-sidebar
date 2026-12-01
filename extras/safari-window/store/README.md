@@ -11,3 +11,9 @@ Run `node tests/window-routing.cjs` from this folder to exercise tab identity an
 For TestFlight, select the host scheme and archive for generic macOS. Use the team’s Store distribution credentials and provisioning profiles for both the host and extension. Validate the archive in Xcode Organizer before uploading to App Store Connect. External testing is subject to Beta App Review.
 
 [Apple’s Safari web extension distribution documentation](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension)
+
+## Public Mac App Store release
+
+The release destination is the Mac App Store. Use an App Store Connect macOS app record matching the host bundle ID, validate the distribution-signed build, and select the processed build for the macOS version under App Review. Before submission, verify the toolbar action and keyboard shortcut in current Safari with two disposable windows, an unsubmitted form, and a closed originating window. Supply screenshots from this extension and describe the Safari-managed compact window in the listing.
+
+Use the [Store edition privacy policy](https://github.com/tetrisgm/toggle-sidebar/blob/main/extras/safari-window/store/PRIVACY.md) and [support page](https://github.com/tetrisgm/toggle-sidebar/issues). The Store build saves only a window identifier and tab position locally for the browser session. Review notes should explain how to enable the extension and exercise the compact-window action. [Apple’s archive validation and distribution workflow](https://developer.apple.com/documentation/xcode/distributing-your-app-for-beta-testing-and-releases/)

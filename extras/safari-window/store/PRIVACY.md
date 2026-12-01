@@ -1,0 +1,7 @@
+# Minimalism for Safari privacy policy
+
+This policy covers the Mac App Store edition of Minimalism for Safari, which runs as a Safari extension.
+
+When you use the extension, it asks Safari to move the selected tab. It keeps the original window identifier and tab position in Safari’s extension session storage so it can put the tab back. The extension does not request access to website contents, read form entries, record the screen, or send browsing data to the developer. It contains no analytics, advertising, or tracking SDKs.
+
+You can disable the extension for a Safari profile in Safari Settings → Extensions. For support, open an issue in the project repository. Issues are public, so please omit private URLs, form contents, and account information. [Minimalism support](https://github.com/tetrisgm/toggle-sidebar/issues)

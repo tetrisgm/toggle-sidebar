@@ -2,8 +2,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 
-async function check(existingSource, honorsTabId) {
-    const tab = { id: 12, windowId: 3 };
+async function check(existingSource, honorsTabId, remainingTabs) {
+    const tab = { id: 12, windowId: 3, index: 2 };
     const windows = new Map([[3, { id: 3, type: "normal", incognito: false }]]);
     const storage = {};
     let clicked;
@@ -23,7 +23,15 @@ async function check(existingSource, honorsTabId) {
         },
         tabs: {
             get: async id => { assert.equal(id, tab.id); return tab; },
-            move: async (id, options) => { assert.equal(id, tab.id); tab.windowId = options.windowId; },
+            query: async ({ windowId }) => {
+                assert.equal(windowId, 3);
+                return Array.from({ length: remainingTabs }, () => ({}));
+            },
+            move: async (id, options) => {
+                assert.equal(id, tab.id);
+                if (options.windowId === 3) assert.equal(options.index, Math.min(2, remainingTabs));
+                tab.windowId = options.windowId;
+            },
             update: async id => assert.equal(id, tab.id)
         },
         storage: { session: {
@@ -45,6 +53,8 @@ async function check(existingSource, honorsTabId) {
     assert.equal(windows.get(tab.windowId).type, "normal");
 }
 (async () => {
-    for (const source of [true, false]) for (const supports of [true, false]) await check(source, supports);
-    console.log("PASS four live-tab routing scenarios with simulated Safari APIs");
+    for (const source of [true, false]) for (const supports of [true, false]) {
+        for (const remaining of [1, 4]) await check(source, supports, remaining);
+    }
+    console.log("PASS eight live-tab routing scenarios with simulated Safari APIs");
 })().catch(error => { console.error(error); process.exitCode = 1; });
