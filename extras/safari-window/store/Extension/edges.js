@@ -1,8 +1,10 @@
 (() => {
-    let host, activeEdge, addressField, generation = 0;
+    let host, activeEdge, addressField, tabPort, generation = 0;
     const send = (action, id) => browser.runtime.sendMessage({ channel: "minimal-edges", action, id });
     function hide() {
         generation++;
+        tabPort?.disconnect();
+        tabPort = undefined;
         host?.remove();
         host = activeEdge = addressField = undefined;
     }
@@ -39,17 +41,35 @@
             return b;
         }
         if (edge === "left") {
-            for (const tab of controls) {
-                const b = button(tab.title, Array.from(tab.title)[0], () => send("select", tab.id));
-                b.setAttribute("aria-current", String(tab.active));
-                b.onauxclick = event => {
-                    if (event.isTrusted && event.button === 1) {
-                        event.preventDefault();
-                        send("close", tab.id).then(() => show(edge)).catch(hide);
-                    }
-                };
+            function render(tabs) {
+                nav.replaceChildren();
+                for (const tab of tabs) {
+                    const b = button(tab.title, Array.from(tab.title)[0], () => send("select", tab.id));
+                    b.setAttribute("aria-current", String(tab.active));
+                    b.onauxclick = event => {
+                        if (event.isTrusted && event.button === 1) {
+                            event.preventDefault();
+                            send("close", tab.id).catch(hide);
+                        }
+                    };
+                }
+                button("New tab", "+", () => send("new"));
             }
-            button("New tab", "+", () => send("new"));
+            render(controls);
+            tabPort = browser.runtime.connect({ name: "minimal-tab-list" });
+            let scheduled = false, revision = 0;
+            tabPort.onMessage.addListener(() => {
+                revision++;
+                if (scheduled) return;
+                scheduled = true;
+                requestAnimationFrame(async () => {
+                    scheduled = false;
+                    if (generation !== ticket) return;
+                    const requested = revision;
+                    const tabs = await send("list").catch(() => null);
+                    if (tabs && generation === ticket && requested === revision) render(tabs);
+                });
+            });
         } else {
             button("Back", "‹", () => history.back());
             button("Forward", "›", () => history.forward());
@@ -106,5 +126,6 @@
             else hide();
         }
     }, { passive: true });
+    document.addEventListener("visibilitychange", () => { if (document.hidden) hide(); });
     window.addEventListener("pagehide", hide);
 })();

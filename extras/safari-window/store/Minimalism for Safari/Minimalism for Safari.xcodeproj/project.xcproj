@@ -63,6 +63,7 @@
           "name": "Resources",
           "children": [
             { "path": "../../Extension/background.js", "target-membership": [ "Minimalism for Safari Extension/resources" ] },
+            { "path": "../../Extension/tab-events.js", "target-membership": [ "Minimalism for Safari Extension/resources" ] },
             { "path": "../../Extension/auto-window.js", "target-membership": [ "Minimalism for Safari Extension/resources" ] },
             { "path": "../../Extension/options.html", "target-membership": [ "Minimalism for Safari Extension/resources" ] },
             { "path": "../../Extension/options.js", "target-membership": [ "Minimalism for Safari Extension/resources" ] },

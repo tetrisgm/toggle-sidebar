@@ -11,7 +11,8 @@
     "scripts": [
       "background.js",
       "edge-background.js",
-      "auto-window.js"
+      "auto-window.js",
+      "tab-events.js"
     ]
   },
   "commands": {

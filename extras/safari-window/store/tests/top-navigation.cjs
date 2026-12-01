@@ -14,7 +14,7 @@ function element(tag) {
     return node;
 }
 const window = { addEventListener(name, fn) { events[name] = fn; } };
-const document = { createElement: element, documentElement: element("html") };
+const document = { addEventListener() {}, createElement: element, documentElement: element("html") };
 const location = { href: "https://example.org/", assign(url) { calls.push(url); }, reload() { calls.push("reload"); } };
 vm.runInNewContext(fs.readFileSync(require.resolve("../Extension/edges.js"), "utf8"), {
     browser: { runtime: { sendMessage: async () => [] } }, window, document, location, URL,
