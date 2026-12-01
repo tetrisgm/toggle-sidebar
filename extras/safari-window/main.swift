@@ -118,6 +118,21 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
             require(view.mapped(.zero) == CGPoint(x: 2560, y: top))
             require(view.mapped(CGPoint(x: 1200, y: 800)) == CGPoint(x: 3760, y: top + 800))
         }
+        view.targetPID = 42
+        view.targetWindowID = 10
+        func window(_ id: Int, _ pid: Int, _ frame: CGRect) -> [String: Any] {
+            [kCGWindowNumber as String: id, kCGWindowOwnerPID as String: pid,
+             kCGWindowBounds as String: frame.dictionaryRepresentation]
+        }
+        let suggestion = CGRect(x: 2850, y: 90, width: 480, height: 360)
+        let point = CGPoint(x: 2900, y: 170)
+        let popup = window(11, 42, suggestion)
+        let browser = window(10, 42, view.displayBounds)
+        let hit = view.overlay(at: point, windows: [window(12, 43, suggestion), popup, browser])
+        require(hit?.id == 11 && hit?.bounds.origin == suggestion.origin, "suggestion popup routing")
+        require(view.overlay(at: point, windows: [browser, popup]) == nil, "obscured popup intercepted page")
+        require(view.overlay(at: point, windows: [browser]) == nil, "new tab did not use its page window")
+        print("PASS: suggestion panel and page clicks resolve to their respective windows")
         print("PASS: letterboxing, display offset, corners and centre map correctly")
     }
 } else {

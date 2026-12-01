@@ -223,6 +223,10 @@ struct HoverIntent {
         guard desired == revealed else { throw Failure.message("Tab layout transition did not finish.") }
     }
     func verify() async throws {
+        tick(CGPoint(x: bounds.midX, y: bounds.minY + 1), nearTop: true)
+        guard toolbar, selectedLayout() == "Separate" else { throw Failure.message("First top reveal did not use Separate.") }
+        tick(CGPoint(x: bounds.midX, y: bounds.midY))
+        guard !toolbar else { throw Failure.message("Toolbar did not hide after leaving.") }
         testing = true
         defer { testing = false }
         request(true); try await settle()
@@ -240,7 +244,10 @@ struct HoverIntent {
         diagnostic("PASS viewer hover: expanded \(rows.count) rows and selected tab \(target + 1)")
         request(false); try await settle()
         guard tabParts() == nil else { throw Failure.message("Separate left the vertical column present.") }
-        diagnostic("PASS viewer hover: Separate removed the vertical column")
+        testing = false
+        tick(CGPoint(x: bounds.midX, y: bounds.minY + 1), nearTop: true)
+        guard toolbar, selectedLayout() == "Separate" else { throw Failure.message("Second top reveal did not use Separate.") }
+        diagnostic("PASS viewer hover: both top reveals used Separate around vertical tabs")
     }
     func stop() {
         rowRefresh?.cancel(); rowRefresh = nil

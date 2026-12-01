@@ -151,16 +151,37 @@ final class SafariView: NSView {
         var id: CGWindowID = 0
         if let pinnedWindow, _AXUIElementGetWindow(pinnedWindow, &id) == .success, id != 0 { targetWindowID = id }
     }
+    struct WindowDestination {
+        let id: CGWindowID
+        let bounds: CGRect
+    }
+    private var pressedOverlay: WindowDestination?
+    func overlay(at point: CGPoint, windows: [[String: Any]]) -> WindowDestination? {
+        guard displayBounds.contains(point), let targetWindowID else { return nil }
+        for window in windows {
+            guard (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == targetPID,
+                  let id = (window[kCGWindowNumber as String] as? NSNumber)?.uint32Value else { continue }
+            if id == targetWindowID { break }
+            guard let values = window[kCGWindowBounds as String] as? [String: Any],
+                  let bounds = CGRect(dictionaryRepresentation: values as CFDictionary),
+                  bounds.contains(point), displayBounds.contains(bounds),
+                  (window[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { continue }
+            return WindowDestination(id: id, bounds: bounds)
+        }
+        return nil
+    }
     func postPointerEvent(_ event: CGEvent, at point: CGPoint) {
         guard targetWindowID != nil else { return }
         event.location = point
         if let targetWindowID {
+            let leftSequence = [.leftMouseDown, .leftMouseDragged, .leftMouseUp].contains(event.type)
+            let destination = (leftSequence ? pressedOverlay : nil) ?? WindowDestination(id: targetWindowID, bounds: displayBounds)
             // WindowServer field 51 identifies the receiving window. The hit-test
             // fields alone leave Safari using the viewer’s local coordinates.
-            event.setIntegerValueField(CGEventField(rawValue: 51)!, value: Int64(targetWindowID))
-            CGEventSetWindowLocation(event, CGPoint(x: point.x - displayBounds.minX, y: point.y - displayBounds.minY))
-            event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(targetWindowID))
-            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(targetWindowID))
+            event.setIntegerValueField(CGEventField(rawValue: 51)!, value: Int64(destination.id))
+            CGEventSetWindowLocation(event, CGPoint(x: point.x - destination.bounds.minX, y: point.y - destination.bounds.minY))
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(destination.id))
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(destination.id))
         }
         if event.type == .leftMouseDown || event.type == .scrollWheel,
            loggedInputRoutes.insert(event.type.rawValue).inserted {
@@ -276,6 +297,18 @@ final class SafariView: NSView {
         guard inputEnabled, imageRect.contains(local) else { return }
         window?.makeFirstResponder(self)
         buttons.insert(CGMouseButton.left.rawValue)
+        pressedOverlay = nil
+        if addressEditing || showsToolbar {
+            let point = mapped(local)
+            let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, 0) as? [[String: Any]] ?? []
+            if let destination = overlay(at: point, windows: windows) {
+                pressedOverlay = destination
+                if addressEditing && point.y >= displayBounds.minY + chromeBottom {
+                    postMouse(e, .leftMouseDown, .left)
+                    return
+                }
+            }
+        }
         if e.modifierFlags.intersection([.command, .option, .shift, .control]).isEmpty {
             pendingDown = e
             pendingPoint = mapped(local)
@@ -285,9 +318,11 @@ final class SafariView: NSView {
     }
     override func mouseUp(with e: NSEvent) {
         defer {
+            let clickedPanel = pressedOverlay != nil && addressEditing
+            pressedOverlay = nil
             buttons.remove(CGMouseButton.left.rawValue)
             let point = mapped(convert(e.locationInWindow, from: nil))
-            if point.y >= displayBounds.minY + chromeBottom {
+            if !clickedPanel && point.y >= displayBounds.minY + chromeBottom {
                 addressEditing = false
                 ignoreAddressFocus = true
             } else { ignoreAddressFocus = false }
@@ -295,7 +330,7 @@ final class SafariView: NSView {
         if let down = pendingDown {
             pendingDown = nil
             if down.clickCount == 1, focusToolbarField(at: pendingPoint) { return }
-            if let element = clickableElement(at: pendingPoint) {
+            if pressedOverlay == nil, let element = clickableElement(at: pendingPoint) {
                 let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
                 if result == .success || result == .cannotComplete { return }
             }
@@ -363,8 +398,10 @@ final class SafariView: NSView {
         for raw in buttons {
             let button = CGMouseButton(rawValue: raw) ?? .left
             let type: CGEventType = button == .left ? .leftMouseUp : button == .right ? .rightMouseUp : .otherMouseUp
-            CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: displayBounds.origin, mouseButton: button)?.postToPid(targetPID)
+            let point = pressedOverlay?.bounds.origin ?? displayBounds.origin
+            if let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button) { postPointerEvent(event, at: point) }
         }
+        pressedOverlay = nil
         buttons.removeAll()
     }
 }
@@ -551,6 +588,7 @@ final class SafariView: NSView {
             source.setEventHandler { NSApp.terminate(nil) }
             source.resume(); signalSources.append(source)
         }
+        if CommandLine.arguments.contains("--verify-session") { start() }
         diagnostic("viewer window ready id=\(window.windowNumber) visible=\(window.isVisible)")
     }
     func updatePermissionControls() {

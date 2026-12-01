@@ -121,12 +121,12 @@ Run it only when no other display configuration is changing.
 The private API declarations were checked against
 [Chromium's virtual display tests](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/display/mac/test/virtual_display_util_mac.mm).
 
-For a bounded native integration check, open the app with `--verify-session`, then press Start in its foreground window:
+For a bounded native integration check, launch the installed app with `--verify-session`. This mode pins Safari automatically:
 
 ```sh
 open "/Applications/Fullscreen Window for Safari.app" --args --verify-session
 ```
 
-After capture starts, the check expands the tab column, selects a different tab, restores the original selection,
-and checks that Separate removes the column. Results go to the diagnostic log. It does not prove physical pointer
+After capture starts, the check reveals and hides the top toolbar, expands the left tab column, selects a different tab,
+restores the original selection, and reveals the top toolbar again. It checks Safari’s Separate layout on both top reveals. Results go to the diagnostic log. It does not prove physical pointer
 or gesture behavior. A failed developer check exits with an error rather than deliberately opening a crash report.
