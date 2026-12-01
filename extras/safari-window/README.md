@@ -2,8 +2,10 @@
 
 A page-only desktop window for Safari. Move to the top for the address bar or to the left for tabs. It creates a temporary
 virtual display sized to fit the existing Safari window and the viewer’s proportions, moves a Safari window there, enters full screen, and streams
-that display into a normal desktop window. No BetterDisplay, BTT, VM, or login job is needed.
+that display into a normal desktop window. Each Safari browser window you use gets its own viewer and temporary display.
 Safari still has a full-screen Space on the virtual display; the physical displays stay on their desktops.
+
+The installed app registers as a macOS login item. Use **Open at Login** in the menu bar to change that preference. If macOS requests approval, the same menu opens Login Items in System Settings. **Automatically Use with Safari** separately controls whether focusing a Safari window opens its viewer.
 
 ## Build and open
 

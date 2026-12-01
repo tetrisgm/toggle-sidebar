@@ -41,7 +41,7 @@ struct HoverIntent {
     }
     private var stopped = false
     private(set) var toolbar = false
-    private var savedLayout: String?
+    var savedLayout: String?
     private var zone: CGFloat = 75
     private var dwell = 0.04
     private var slop: CGFloat = 8

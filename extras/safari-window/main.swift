@@ -59,6 +59,7 @@ if CommandLine.arguments.contains("--self-test-visual-chrome") {
         let delegate = App()
         app.setActivationPolicy(.accessory)
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        delegate.verifySessionRouting()
         require(delegate.startButton.title == "Get Started" && !delegate.startButton.isHidden && delegate.permissionRows.isHidden && delegate.dragHelp.isHidden, "welcome should introduce the product before permissions")
         let content = delegate.window.contentView!
         content.layoutSubtreeIfNeeded()

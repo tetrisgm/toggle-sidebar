@@ -1,3 +1,4 @@
+import ServiceManagement
 import Cocoa
 import ScreenCaptureKit
 import CoreMedia
@@ -1002,6 +1003,53 @@ final class PrimaryButton: NSButton {
     }
     var permissionRows: NSStackView!
     var dragHelp: NSView!
+    private weak var owner: App?
+    private var additional: [CGWindowID: App] = [:]
+    private var requestedID: CGWindowID?
+    private var skippedID: CGWindowID?
+    private var lastFocusedID: CGWindowID?
+    private func session(for id: CGWindowID) -> App? {
+        sessions.first { $0.active && $0.canvas.targetWindowID == id }
+    }
+    private func makeChild(for id: CGWindowID) -> App {
+        let child = App()
+        child.owner = self; child.requestedID = id
+        additional[id] = child
+        child.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        child.window.cascadeTopLeft(from: NSPoint(x: window.frame.minX, y: window.frame.maxY))
+        return child
+    }
+    func verifySessionRouting() {
+        let child = makeChild(for: 202)
+        active = true; canvas.targetWindowID = 101
+        child.active = true; child.canvas.targetWindowID = 202
+        require(window !== child.window && canvas !== child.canvas && session(for: 101) === self && session(for: 202) === child)
+        require(child.tray == nil && child.signalSources.isEmpty)
+        child.discardChild()
+        require(session(for: 202) == nil && session(for: 101) === self)
+        active = false; canvas.targetWindowID = nil
+        print("PASS: independent viewer windows, routing by Safari window ID, and isolated removal")
+    }
+    private let loginItem = NSMenuItem()
+    private var sessions: [App] { [self] + Array(additional.values) }
+
+    private func refreshLoginItem() {
+        let service = SMAppService.mainApp
+        loginItem.state = service.status == .enabled ? .on : .off
+        loginItem.title = service.status == .requiresApproval ? "Approve Open at Login…" : "Open at Login"
+    }
+
+    @objc private func toggleLogin() {
+        let service = SMAppService.mainApp
+        do {
+            switch service.status {
+            case .enabled: try service.unregister()
+            case .requiresApproval: SMAppService.openSystemSettingsLoginItems()
+            default: try service.register()
+            }
+        } catch { diagnostic("login item: " + error.localizedDescription) }
+        refreshLoginItem()
+    }
     private var tray: NSStatusItem?
     private let enableItem = NSMenuItem()
     private let autoItem = NSMenuItem()
@@ -1010,7 +1058,10 @@ final class PrimaryButton: NSButton {
     private var windowReady = false
     private func initialFrame() -> CGRect {
         let saved = UserDefaults.standard.string(forKey: "PinnedViewerFrame").map(NSRectFromString)
-        let screens = NSScreen.screens
+        let screens = NSScreen.screens.filter { screen in
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return true }
+            return CGDisplayVendorNumber(number.uint32Value) != 0x5A1C
+        }
         let screen = saved.flatMap { rect in screens.filter { $0.visibleFrame.intersects(rect) }.max {
             let a = $0.visibleFrame.intersection(rect), b = $1.visibleFrame.intersection(rect)
             return a.width * a.height < b.width * b.height
@@ -1244,12 +1295,13 @@ final class PrimaryButton: NSButton {
             canvasBottom
         ])
         window.closePinnedTab = { [weak self] in self?.closePinnedTab() ?? false }
+        if owner != nil { updatePermissionControls(); return }
         let menu = NSMenu()
         let item = NSMenuItem(); menu.addItem(item)
         let appMenu = NSMenu(); item.submenu = appMenu
         let close = NSMenuItem(title: "Close Safari Tab", action: #selector(closeTabFromMenu), keyEquivalent: "w")
         close.target = self; appMenu.addItem(close)
-        let restore = NSMenuItem(title: "Restore Safari", action: #selector(stop), keyEquivalent: "."); restore.target = self; appMenu.addItem(restore)
+        let restore = NSMenuItem(title: "Restore Safari", action: #selector(restoreSelected), keyEquivalent: "."); restore.target = self; appMenu.addItem(restore)
         let inputSettings = NSMenuItem(title: "Mouse and Keyboard Settings…", action: #selector(requestInputPermission), keyEquivalent: "")
         inputSettings.target = self; appMenu.addItem(inputSettings)
         appMenu.addItem(.separator())
@@ -1266,6 +1318,16 @@ final class PrimaryButton: NSButton {
         autoItem.target = self; autoItem.action = #selector(toggleAutomatic)
         autoItem.state = automatic ? .on : .off
         itemMenu.addItem(autoItem)
+        loginItem.target = self; loginItem.action = #selector(toggleLogin)
+        itemMenu.addItem(loginItem)
+        let testing = CommandLine.arguments.contains("--self-test-onboarding")
+        if installed && !testing && !UserDefaults.standard.bool(forKey: "OfferedLoginItem") {
+            do {
+                if SMAppService.mainApp.status == .notRegistered { try SMAppService.mainApp.register() }
+                UserDefaults.standard.set(true, forKey: "OfferedLoginItem")
+            } catch { diagnostic("login item registration: " + error.localizedDescription) }
+        }
+        refreshLoginItem()
         itemMenu.addItem(.separator())
         let quit = itemMenu.addItem(withTitle: "Quit Minimalism for Safari", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
@@ -1275,11 +1337,16 @@ final class PrimaryButton: NSButton {
         tray?.menu = itemMenu
         updatePermissionControls()
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { if NSApp.isActive { self?.updatePermissionControls() } }
+            MainActor.assumeIsolated {
+                if NSApp.isActive { self?.updatePermissionControls() }
+                self?.refreshLoginItem()
+                if !testing, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Safari" {
+                    self?.followSafari(raise: false)
+                }
+            }
         }
         let returning = UserDefaults.standard.bool(forKey: "CompletedMinimalSetup") ||
             UserDefaults.standard.string(forKey: "PinnedViewerFrame") != nil
-        let testing = CommandLine.arguments.contains("--self-test-onboarding")
         if !testing && (!installed || !returning) { showViewer() }
         if !testing {
             notifications.addObserver(self, selector: #selector(applicationActivated(_:)),
@@ -1369,7 +1436,11 @@ final class PrimaryButton: NSButton {
             start()
         }
     }
+    private var selectedSession: App {
+        sessions.first { $0.window === NSApp.keyWindow } ?? lastFocusedID.flatMap { session(for: $0) } ?? self
+    }
     @objc private func showViewer() {
+        if owner == nil, selectedSession !== self { selectedSession.showViewer(); return }
         window.deminiaturize(nil)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -1380,18 +1451,41 @@ final class PrimaryButton: NSButton {
         followSafari()
     }
 
-    private func followSafari() {
+    private func followSafari(raise: Bool = true) {
         guard installed, automatic, !followPaused, !busy, !closing, !displaysAsleep,
               UserDefaults.standard.bool(forKey: "CompletedMinimalSetup") ||
                 UserDefaults.standard.string(forKey: "PinnedViewerFrame") != nil else { return }
-        if active { window.deminiaturize(nil); window.orderFront(nil); return }
+        guard sessions.allSatisfy({ !$0.busy }),
+              let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let raw = axValue(AXUIElementCreateApplication(pid), "AXFocusedWindow") else { return }
+        let focused = raw as! AXUIElement
+        var id: CGWindowID = 0
+        guard axValue(focused, "AXSubrole") as? String == "AXStandardWindow",
+              _AXUIElementGetWindow(focused, &id) == .success, id != 0 else { return }
+        let changed = lastFocusedID != id
+        lastFocusedID = id
+        if changed, skippedID != id { skippedID = nil }
+        if let existing = session(for: id) {
+            if raise || changed { existing.window.deminiaturize(nil); existing.window.orderFront(nil) }
+            return
+        }
+        guard skippedID != id else { return }
+        // Safari also exposes utility windows through AX. Only wrap browser documents.
+        guard NSAppleScript(source: "tell application id \"com.apple.Safari\" to get count of tabs of window id " + String(id))?.executeAndReturnError(nil).int32Value ?? 0 > 0 else { return }
+        skippedID = id
+        if active {
+            makeChild(for: id).start()
+            return
+        }
+        requestedID = id
         if CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() { beginBrowsing() }
         else { showViewer() }
     }
 
     @objc private func toggleViewer() {
-        followPaused = active
-        if active { stop() }
+        let selected = selectedSession
+        followPaused = selected.active
+        if selected.active { selected.stop() }
         else { showViewer(); beginBrowsing() }
     }
     @objc private func toggleAutomatic() {
@@ -1488,6 +1582,7 @@ final class PrimaryButton: NSButton {
                 }
             }
             busy = false; updatePermissionControls(); scheduleViewportResize()
+            if !active { discardChild() }
             if active, CommandLine.arguments.contains("--verify-visual-chrome") { await verifyVisualSidebar() }
             if active, CommandLine.arguments.contains("--verify-recovery") { await verifyRecovery() }
         }
@@ -1609,7 +1704,8 @@ final class PrimaryButton: NSButton {
             end tell
             """)
         var lookupError: NSDictionary?
-        let chosenID = lookup?.executeAndReturnError(&lookupError).int32Value ?? 0
+        let chosenID = requestedID.map { Int32(bitPattern: $0) } ?? lookup?.executeAndReturnError(&lookupError).int32Value ?? 0
+        requestedID = nil
         guard lookupError == nil, chosenID > 0 else {
             throw Failure.message(lookupError == nil ? "Open the Safari window you want to pin." : "Safari could not identify its front window. Check Safari access in System Settings → Privacy & Security → Automation.")
         }
@@ -1713,6 +1809,7 @@ final class PrimaryButton: NSButton {
         let live = activeDisplays()
         guard let initialBounds = live[virtual.displayID], initialBounds.origin == desiredOrigin,
               originalDisplays.allSatisfy({ live[$0.key] == $0.value }) else { throw Failure.message("macOS did not settle on the requested display layout; Safari was not moved.") }
+        originalDisplays = originalDisplays.filter { CGDisplayVendorNumber($0.key) != 0x5A1C }
         var bounds = initialBounds
         diagnostic("virtual display \(virtual.displayID) bounds=\(bounds)")
         canvas.displayBounds = bounds; canvas.targetPID = safari.processIdentifier
@@ -1882,7 +1979,9 @@ final class PrimaryButton: NSButton {
                 }
             }
         }
-        if let item = toolbarMenuItem() { savedToolbar = toolbarChecked(item) }
+        if (owner ?? self).sessions.contains(where: { $0 !== self && $0.active }) {
+            hover.savedLayout = nil
+        } else if let item = toolbarMenuItem() { savedToolbar = toolbarChecked(item) }
         try hover.setLayout("Separate")
         setToolbarVisible(true)
         // Once Safari is full screen, shrink the monitor to the actual desktop window size.
@@ -2005,7 +2104,8 @@ final class PrimaryButton: NSButton {
             }
         }
     }
-    @objc func closeTabFromMenu() { _ = closePinnedTab() }
+    @objc private func restoreSelected() { skippedID = selectedSession.canvas.targetWindowID; selectedSession.stop() }
+    @objc func closeTabFromMenu() { _ = selectedSession.closePinnedTab() }
 
     // Diagnostic mode calls the viewer's click handlers with local coordinates.
     // Text goes directly to the focused test field, never to the global keyboard.
@@ -2781,6 +2881,10 @@ final class PrimaryButton: NSButton {
             UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: "PinnedViewerFrame")
         }
     }
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard active, let target = safariWindow else { return }
+        AXUIElementPerformAction(target, kAXRaiseAction as CFString)
+    }
     func windowDidMove(_ notification: Notification) { saveViewerFrame() }
     func windowDidEndLiveResize(_ notification: Notification) { saveViewerFrame(); scheduleViewportResize() }
     func windowDidResize(_ notification: Notification) { visualEpoch &+= 1; saveViewerFrame(); scheduleViewportResize() }
@@ -2838,6 +2942,12 @@ final class PrimaryButton: NSButton {
             }
         }
     }
+    private func discardChild() {
+        guard let owner else { return }
+        window.orderOut(nil)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        owner.additional = owner.additional.filter { $0.value !== self }
+    }
     @objc func stop() {
         guard !busy else { return }
         busy = true
@@ -2848,6 +2958,7 @@ final class PrimaryButton: NSButton {
             status.stringValue = lastFailure ?? "Safari restored. The temporary display has been removed."
             busy = false
             updatePermissionControls()
+            discardChild()
         }
     }
     func restore() async {
@@ -2857,6 +2968,14 @@ final class PrimaryButton: NSButton {
         canvas.updateTopClose(at: nil)
         resizeTask?.cancel(); resizeTask = nil
         pointerDisplayLink?.invalidate(); pointerDisplayLink = nil
+        // Safari's tab layout and toolbar preference are shared by every window.
+        let sibling = (owner ?? self).sessions.first { $0 !== self && $0.active }
+        if let sibling, let hover {
+            if sibling.hover != nil { sibling.hover?.savedLayout = hover.savedLayout ?? sibling.hover?.savedLayout }
+            hover.savedLayout = nil
+            sibling.savedToolbar = savedToolbar ?? sibling.savedToolbar
+            savedToolbar = nil
+        }
         hover?.stop(); hover = nil
         reopenRefresh?.cancel(); reopenRefresh = nil
         heartbeat?.invalidate(); heartbeat = nil
@@ -2912,6 +3031,7 @@ final class PrimaryButton: NSButton {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         continueAfterPermissions = false
         sender.orderOut(nil)
+        if active { (owner ?? self).skippedID = canvas.targetWindowID }
         if busy { startTask?.cancel() } else if active { stop() }
         return false
     }
@@ -2922,6 +3042,13 @@ final class PrimaryButton: NSButton {
         permissionTimer?.invalidate(); permissionTimer = nil
         startTask?.cancel()
         Task { @MainActor in
+            for child in Array(additional.values) {
+                child.closing = true
+                child.startTask?.cancel()
+                await child.startTask?.value
+                await child.restore()
+                child.discardChild()
+            }
             await startTask?.value
             await restore()
             terminationReady = true
