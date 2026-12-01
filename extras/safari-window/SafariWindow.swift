@@ -989,15 +989,20 @@ private final class WelcomePage: NSView {
     let hero = WelcomeHero()
     let action = PrimaryButton(title: "Get Started", target: nil, action: nil)
     private let title = WelcomePage.label("Full-screen Safari.\nIn a window.", 58, .bold)
-    private let intro = WelcomePage.label("Give the whole window to the page. Read with a little more room, or keep Safari beside the app you’re working in.", 21, .regular)
-    private let mechanism = WelcomePage.label("A display just for Safari.", 32, .bold)
-    private let explanation = WelcomePage.label("Minimalism creates a virtual display on your Mac and moves your Safari window there. Safari goes full screen on that display. A live view of the page comes back to your desktop in a window you can move, resize, and use as usual.", 18, .regular)
-    private let edges = WelcomePage.label("Your tabs are still there.", 24, .semibold)
-    private let edgeDetail = WelcomePage.label("Move to the left edge to switch tabs. Reach for the top to use the address bar. Move back to the page and the controls slide away.", 17, .regular)
-    private let windows = WelcomePage.label("Room for another window.", 24, .semibold)
-    private let windowDetail = WelcomePage.label("Keep a reference open beside your writing. Each Safari window has its own view. When you’re done, restore Safari from the menu bar.", 17, .regular)
-    private var heroBand = NSRect.zero
-    private var detailBand = NSRect.zero
+    private let bullets = [
+        "Safari runs full screen on a virtual display, giving the page the whole window.",
+        "Move and resize each Safari window alongside your other apps.",
+        "Hover at the left edge for tabs or at the top for the address bar."
+    ].map { text in
+        let label = WelcomePage.label("", 18, .regular)
+        let style = NSMutableParagraphStyle()
+        style.headIndent = 20
+        style.tabStops = [NSTextTab(textAlignment: .left, location: 20)]
+        label.attributedStringValue = NSAttributedString(string: "•\t" + text, attributes: [
+            .font: NSFont.systemFont(ofSize: 18), .foregroundColor: NSColor.labelColor, .paragraphStyle: style
+        ])
+        return label
+    }
     private static func label(_ text: String, _ size: CGFloat, _ weight: NSFont.Weight) -> NSTextField {
         let label = NSTextField(wrappingLabelWithString: text)
         label.font = .systemFont(ofSize: size, weight: weight)
@@ -1007,8 +1012,8 @@ private final class WelcomePage: NSView {
     }
     override init(frame: NSRect) {
         super.init(frame: frame)
-        for view in [title, intro, mechanism, explanation, edges, edgeDetail, windows, windowDetail] { addSubview(view) }
-        for body in [intro, explanation, edgeDetail, windowDetail] { body.textColor = .secondaryLabelColor }
+        addSubview(title)
+        for bullet in bullets { addSubview(bullet) }
         addSubview(hero); addSubview(action)
     }
     required init?(coder: NSCoder) { nil }
@@ -1029,27 +1034,17 @@ private final class WelcomePage: NSView {
         let col = wide ? usable * 0.42 : usable
         let y = wide ? max(70, min(140, viewport.height * 0.12)) : 38
         let titleEnd = place(title, inset, y, col)
-        let textEnd = place(intro, inset, titleEnd + 15, min(col, 500))
+        var textEnd = titleEnd + 7
+        for bullet in bullets {
+            textEnd = place(bullet, inset, textEnd + 8, col)
+        }
         action.frame = NSRect(origin: NSPoint(x: inset, y: textEnd + 22), size: action.intrinsicContentSize)
         let artWidth = wide ? usable * 0.52 : min(usable, 610)
         let artHeight = artWidth / 2.24
         hero.frame = NSRect(x: wide ? width-inset-artWidth : (width-artWidth)/2,
                             y: wide ? max(40, (y+action.frame.maxY-artHeight)/2) : action.frame.maxY+36,
                             width: artWidth, height: artHeight)
-        heroBand = NSRect(x: 0, y: 0, width: width, height: max(action.frame.maxY,hero.frame.maxY) + (wide ? 80 : 42))
-        let sectionY = heroBand.maxY + (wide ? 58 : 32)
-        let mechanismEnd = place(mechanism, inset, sectionY, col)
-        let bodyX = wide ? inset + usable * 0.48 : inset
-        let bodyEnd = place(explanation, bodyX, wide ? sectionY : mechanismEnd+12, min(690, width-inset-bodyX))
-        let detailsY = max(bodyEnd, mechanismEnd) + 44
-        detailBand = NSRect(x: inset, y: detailsY, width: usable, height: 1)
-        let featureWidth = wide ? usable*0.44 : usable
-        let edgeEnd = place(edges, inset, detailsY+30, featureWidth)
-        let edgeBodyEnd = place(edgeDetail, inset, edgeEnd+8, featureWidth)
-        let windowX = wide ? bodyX : inset
-        let windowEnd = place(windows, windowX, wide ? detailsY+30 : edgeBodyEnd+28, featureWidth)
-        let bottom = place(windowDetail, windowX, windowEnd+8, featureWidth)
-        setFrameSize(NSSize(width: width, height: max(viewport.height, max(bottom,edgeBodyEnd)+52)))
+        setFrameSize(NSSize(width: width, height: max(viewport.height, max(action.frame.maxY, hero.frame.maxY) + 40)))
         needsDisplay = true
     }
     override func draw(_ dirtyRect: NSRect) {
@@ -1057,8 +1052,7 @@ private final class WelcomePage: NSView {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua,.aqua]) == .darkAqua
         let start = dark ? NSColor(srgbRed: 0.09, green: 0.14, blue: 0.16, alpha: 1) : NSColor(srgbRed: 0.98, green: 0.97, blue: 0.93, alpha: 1)
         let end = dark ? NSColor(srgbRed: 0.16, green: 0.22, blue: 0.22, alpha: 1) : NSColor(srgbRed: 0.83, green: 0.91, blue: 0.90, alpha: 1)
-        NSGradient(starting: start, ending: end)?.draw(in: heroBand, angle: 0)
-        NSColor.separatorColor.setFill(); detailBand.fill()
+        NSGradient(starting: start, ending: end)?.draw(in: bounds, angle: 0)
     }
 }
 
