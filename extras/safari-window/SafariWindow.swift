@@ -387,6 +387,7 @@ final class SafariView: NSView {
         scrollMarker.removeFromSuperlayer()
         scrollAnchor = nil
     }
+    var willMiddleClickLink: (() -> Void)?
     func beginMiddle(at local: CGPoint) {
         guard inputEnabled, imageRect.contains(local), !middleHeld else { return }
         middleHeld = true
@@ -405,6 +406,7 @@ final class SafariView: NSView {
         }
         // Safari's native Command-click opens a link using its tab preferences.
         let button: CGMouseButton = role == "AXLink" ? .left : .center
+        if button == .left { willMiddleClickLink?() }
         let types: [CGEventType] = button == .left ? [.leftMouseDown, .leftMouseUp] : [.otherMouseDown, .otherMouseUp]
         for type in types {
             if let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button) {
@@ -1046,6 +1048,23 @@ final class SafariView: NSView {
         try axSet(target, "AXMain", kCFBooleanTrue)
         let hover = SafariHover(window: target, app: app, bounds: bounds)
         self.hover = hover
+        canvas.willMiddleClickLink = { [weak self, weak hover] in
+            guard let self, let hover, let id = self.canvas.targetWindowID else { return }
+            func tabCount() -> Int32? {
+                var error: NSDictionary?
+                let script = NSAppleScript(source: "tell application id \"com.apple.Safari\" to count tabs of window id \(id)")
+                let value = script?.executeAndReturnError(&error).int32Value
+                return error == nil ? value : nil
+            }
+            guard let before = tabCount() else { return }
+            Task { @MainActor [weak self, weak hover] in
+                for _ in 0..<6 {
+                    try? await Task.sleep(nanoseconds: 80_000_000)
+                    guard let self, let hover, self.active, self.hover === hover else { return }
+                    if let after = tabCount(), after > before { hover.previewNewTab(); return }
+                }
+            }
+        }
         if let item = toolbarMenuItem() { savedToolbar = toolbarChecked(item) }
         try hover.setLayout("Separate")
         setToolbarVisible(true)
@@ -1123,6 +1142,7 @@ final class SafariView: NSView {
                 if NSRunningApplication(processIdentifier: self.canvas.targetPID) == nil { self.stop(); return }
                 self.canvas.refreshInputWindow()
                 if self.active {
+                    self.hover?.refreshStartPage()
                     self.refreshAddressFocus()
                     self.refreshToolbarCrop()
                 }
@@ -1179,6 +1199,18 @@ final class SafariView: NSView {
                 _ = try? script("if (count of tabs of w) is \(count+1) and (index of current tab of w) is \(count+1) then\nclose current tab of w\nset current tab of w to tab \(previous) of w\nend if")
             }
             try await Task.sleep(nanoseconds: 900_000_000)
+            if !populated {
+                hover.testing = false
+                hover.tick(nil)
+                hover.testing = true
+                for _ in 0..<12 {
+                    hover.refreshStartPage()
+                    try await hover.settle()
+                    if (try? hover.verifyIconStrip()) != nil { break }
+                    try await Task.sleep(nanoseconds: 150_000_000)
+                }
+                try hover.verifyIconStrip()
+            }
             canvas.showsToolbar = true
             refreshToolbarCrop()
             guard let field = find(browser, 0, { node, role in
@@ -1246,11 +1278,20 @@ final class SafariView: NSView {
             guard let scrolled = pointOf(link), scrolled.y < origin.y - 2 else { throw Failure.message("Middle autoscroll did not move page.") }
             diagnostic("PASS middle autoscroll moved Safari content")
             let point = local(CGPoint(x:scrolled.x+size.width/2,y:scrolled.y+size.height/2))
+            hover.testing = false
+            hover.tick(canvas.mapped(point))
+            hover.testing = true
             canvas.updateMiddlePointer(at:point,overViewer:true,pressed:true)
             canvas.updateMiddlePointer(at:point,overViewer:true,pressed:false)
             try await Task.sleep(nanoseconds: 600_000_000)
             guard try script("return count of (tabs of w whose URL is \"https://example.org/#viewer-middle\")").int32Value == 1 else { throw Failure.message("Middle link did not open tab.") }
-            diagnostic("PASS middle link opened one destination tab")
+            try await hover.settle()
+            try hover.verifyIconStrip()
+            diagnostic("PASS middle link opened one destination tab and showed icon strip")
+            try await Task.sleep(nanoseconds: 2600_000_000)
+            hover.refreshStartPage()
+            try await hover.settle()
+
         }
     }
     func closePinnedTab() -> Bool {
@@ -1392,7 +1433,7 @@ final class SafariView: NSView {
         let mouse = NSEvent.mouseLocation
         guard window.frame.contains(mouse) else {
             if NSEvent.pressedMouseButtons == 0 { setViewerTitleBarVisible(false) }
-            hover.tick(nil, nearTop: canvas.addressEditing)
+            hover.tick(nil, editing: canvas.addressEditing)
             return
         }
         let now = ProcessInfo.processInfo.systemUptime
@@ -1419,7 +1460,7 @@ final class SafariView: NSView {
                 point = viewerHit && canvas.imageRect.contains(local) ? canvas.mapped(local) : nil
             }
             canvas.updateHoverCursor(at: point)
-            hover.tick(point, nearTop: nearTop || canvas.addressEditing)
+            hover.tick(point, nearTop: nearTop, editing: canvas.addressEditing)
         }
     }
     private func captureConfiguration(_ bounds: CGRect) -> SCStreamConfiguration {
