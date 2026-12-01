@@ -4,6 +4,7 @@ const vm = require("node:vm");
 const elements = [];
 const events = {};
 const calls = [];
+const messages = [];
 function element(tag) {
     const node = {
         tag, style: {}, append() {}, setAttribute() {}, addEventListener() {},
@@ -17,7 +18,7 @@ const window = { addEventListener(name, fn) { events[name] = fn; } };
 const document = { addEventListener() {}, createElement: element, documentElement: element("html") };
 const location = { href: "https://example.org/", assign(url) { calls.push(url); }, reload() { calls.push("reload"); } };
 vm.runInNewContext(fs.readFileSync(require.resolve("../Extension/edges.js"), "utf8"), {
-    browser: { runtime: { sendMessage: async () => [] } }, window, document, location, URL,
+    browser: { runtime: { sendMessage: async message => { messages.push(message); return { canTransfer: true, tabId: 73 }; } } }, window, document, location, URL,
     history: { back() { calls.push("back"); }, forward() { calls.push("forward"); } }
 });
 (async () => {
@@ -26,6 +27,9 @@ vm.runInNewContext(fs.readFileSync(require.resolve("../Extension/edges.js"), "ut
     for (const title of ["Back", "Forward", "Reload"]) {
         elements.find(node => node.title === title).onclick({ isTrusted: true });
     }
+    elements.find(node => node.title === "Close current tab").onclick({ isTrusted: true });
+    assert.equal(messages.at(-1).action, "close");
+    assert.equal(messages.at(-1).id, 73);
     const input = elements.find(node => node.tag === "input");
     const form = elements.find(node => node.tag === "form");
     function enter(value) {

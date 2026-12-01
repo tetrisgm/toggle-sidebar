@@ -16,7 +16,7 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
     const key = "source-" + windowId;
     if ((await browser.storage.session.get(key))[key] == null) return;
     const canTransfer = typeof browser.tabs.move === "function";
-    if (message.action === "top") return { canTransfer };
+    if (message.action === "top") return { canTransfer, tabId: sender.tab.id };
     if (message.action === "open-copy" && !canTransfer) {
         const url = new URL(sender.url);
         if (url.protocol === "https:" || url.protocol === "http:") {

@@ -22,6 +22,10 @@
             nav{color-scheme:light dark;background:Canvas;color:CanvasText;padding:4px;display:flex;
                 box-shadow:0 2px 10px #0003;font:13px system-ui;gap:2px;max-height:96vh;overflow:auto}
             .left{flex-direction:column}.top{width:calc(100vw - 8px);align-items:center}
+            .tab-row{display:flex;align-items:center}
+            .tab-row .close{min-width:20px;padding:0;opacity:0}
+            .tab-row:hover .close,.tab-row:focus-within .close{opacity:1}
+            @media(hover:none){.tab-row .close{opacity:1}}
             form{display:flex;flex:1;min-width:0}input{font:inherit;color:CanvasText;background:Canvas;
                 border:1px solid GrayText;border-radius:6px;padding:5px 8px;width:100%;min-width:0}
             button{font:inherit;color:inherit;background:none;border:0;border-radius:5px;
@@ -31,20 +35,24 @@
         const nav = document.createElement("nav");
         nav.className = edge;
         nav.setAttribute("aria-label", "Minimalism for Safari");
-        function button(label, symbol, perform) {
+        function button(label, symbol, perform, parent = nav) {
             const b = document.createElement("button");
             b.title = label;
             b.setAttribute("aria-label", label);
             b.textContent = symbol;
             b.onclick = event => { if (event.isTrusted) Promise.resolve(perform()).catch(hide); };
-            nav.append(b);
+            parent.append(b);
             return b;
         }
         if (edge === "left") {
             function render(tabs) {
                 nav.replaceChildren();
                 for (const tab of tabs) {
-                    const b = button(tab.title, Array.from(tab.title)[0], () => send("select", tab.id));
+                    const row = document.createElement("div");
+                    row.className = "tab-row";
+                    nav.append(row);
+                    const b = button(tab.title, Array.from(tab.title)[0], () => send("select", tab.id), row);
+                    button("Close " + tab.title, "×", () => send("close", tab.id), row).className = "close";
                     b.setAttribute("aria-current", String(tab.active));
                     b.onauxclick = event => {
                         if (event.isTrusted && event.button === 1) {
@@ -105,6 +113,7 @@
             };
             form.append(input);
             nav.append(form);
+            button("Close current tab", "×", () => send("close", controls.tabId));
             if (controls.canTransfer) {
                 button("Return to Safari window", "Return to Safari", () => send("restore"));
             } else {
