@@ -1404,13 +1404,12 @@ final class SafariView: NSView {
                 tabsScroll.autoresizingMask = [.height]
                 tabsScroll.hasVerticalScroller = true
                 tabsScroll.scrollerStyle = .overlay
-                let document = NSView(frame: tabsScroll.bounds)
-                expandedTabs.removeFromSuperview()
-                expandedTabs.show(in: document, windowID: id, expanded: true, snapshot: cachedTabs.flatMap { $0.0 == id && CACurrentMediaTime() - $0.2 < 1 ? $0.1 : nil })
+                let document = tabsScroll.documentView ?? NSView(frame: tabsScroll.bounds)
+                expandedTabs.show(in: document, windowID: id, expanded: true, snapshot: cachedTabs.flatMap { $0.0 == id ? $0.1 : nil })
                 refreshTabs(id)
                 guard expandedTabs.superview != nil else { return }
                 document.frame.size.height = max(canvas.bounds.height, expandedTabs.fittingSize.height + 4)
-                tabsScroll.documentView = document
+                if tabsScroll.documentView !== document { tabsScroll.documentView = document }
                 canvas.addSubview(tabsScroll, positioned: .below, relativeTo: slidingTitle)
                 document.layoutSubtreeIfNeeded()
                 expandedTabs.scrollSelectionIntoView()
@@ -2437,6 +2436,7 @@ final class SafariView: NSView {
             try? axSet(target, "AXSize", sizeValue(savedSize))
             try? axSet(target, "AXPosition", positionValue(savedPosition))
         }
+        expandedTabs.removeFromSuperview(); tabsScroll.documentView = nil
         cachedTabs = nil; cachedToolbarMenu = nil
         safariWindow = nil; safariApp = nil
         display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.captureLayer.contents = nil

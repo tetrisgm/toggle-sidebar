@@ -47,27 +47,39 @@ struct TabSnapshot {
     let titles: [String]
     let selected: Int
 
-    // Read the pinned window with bounded Apple events; each call owns its descriptors.
+    private typealias Descriptor = NSAppleEventDescriptor
+    private static func code(_ text: String) -> UInt32 { text.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
+    private static func object(_ kind: String, _ form: String, _ key: Descriptor, in container: Descriptor) -> Descriptor {
+        let record = Descriptor.record()
+        record.setDescriptor(Descriptor(typeCode: code(kind)), forKeyword: code("want"))
+        record.setDescriptor(Descriptor(enumCode: code(form)), forKeyword: code("form"))
+        record.setDescriptor(key, forKeyword: code("seld"))
+        record.setDescriptor(container, forKeyword: code("from"))
+        return record.coerce(toDescriptorType: code("obj "))!
+    }
+    private static func property(_ name: String, of container: Descriptor) -> Descriptor {
+        object("prop", "prop", Descriptor(typeCode: code(name)), in: container)
+    }
+    private static func window(_ id: CGWindowID) -> Descriptor {
+        object("cwin", "ID  ", Descriptor(int32: Int32(bitPattern: id)), in: .null())
+    }
+    static func select(_ index: Int, in id: CGWindowID) -> Bool {
+        let target = window(id)
+        let event = Descriptor(eventClass: code("core"), eventID: code("setd"), targetDescriptor: Descriptor(bundleIdentifier: "com.apple.Safari"), returnID: -1, transactionID: 0)
+        event.setParam(property("cTab", of: target), forKeyword: code("----"))
+        event.setParam(object("bTab", "indx", Descriptor(int32: Int32(index)), in: target), forKeyword: code("data"))
+        do {
+            _ = try event.sendEvent(options: [.noReply, .neverInteract], timeout: 0.5)
+            return true
+        } catch { return false }
+    }
     static func read(_ id: CGWindowID) -> Self? {
-        typealias Descriptor = NSAppleEventDescriptor
-        func code(_ text: String) -> UInt32 { text.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
-        func object(_ kind: String, _ form: String, _ key: Descriptor, in container: Descriptor) -> Descriptor {
-            let record = Descriptor.record()
-            record.setDescriptor(Descriptor(typeCode: code(kind)), forKeyword: code("want"))
-            record.setDescriptor(Descriptor(enumCode: code(form)), forKeyword: code("form"))
-            record.setDescriptor(key, forKeyword: code("seld"))
-            record.setDescriptor(container, forKeyword: code("from"))
-            return record.coerce(toDescriptorType: code("obj "))!
-        }
-        func property(_ name: String, of container: Descriptor) -> Descriptor {
-            object("prop", "prop", Descriptor(typeCode: code(name)), in: container)
-        }
         func get(_ spec: Descriptor) -> Descriptor? {
             let event = Descriptor(eventClass: code("core"), eventID: code("getd"), targetDescriptor: Descriptor(bundleIdentifier: "com.apple.Safari"), returnID: -1, transactionID: 0)
             event.setParam(spec, forKeyword: code("----"))
             return try? event.sendEvent(options: [.waitForReply, .neverInteract], timeout: 0.5).paramDescriptor(forKeyword: code("----"))
         }
-        let window = object("cwin", "ID  ", Descriptor(int32: Int32(bitPattern: id)), in: .null())
+        let window = window(id)
         let all = Descriptor(descriptorType: code("abso"), data: Descriptor(enumCode: code("all ")).data)!
         let tabs = object("bTab", "indx", all, in: window)
         guard let urls = get(property("pURL", of: tabs)), urls.numberOfItems > 0,
@@ -95,6 +107,7 @@ struct TabSnapshot {
             if changedSelection { updateSelection(); if expanded { scrollSelectionIntoView() } }
             return
         }
+        pendingHover = nil
         displayedURLs = newURLs
         displayedTitles = newTitles
         self.expanded = expanded
@@ -192,11 +205,18 @@ struct TabSnapshot {
 
     private var displayedTitles: [String] = []
     private var scrub = TabScrub()
+    private var pendingHover: (index: Int, since: TimeInterval)?
     func trackPointer(_ point: NSPoint?, in canvas: NSView) {
-        guard let point else { scrub = TabScrub(); return }
+        guard let point else { scrub = TabScrub(); pendingHover = nil; return }
         let local = convert(point, from: canvas)
         let row = arrangedSubviews.first(where: { $0.frame.contains(local) }) as? NSButton
-        if scrub.moved(to: point.y, row: row?.tag), let row, row.tag > 0, local.x < row.frame.maxX - 24 { selectTab(row) }
+        let moved = scrub.moved(to: point.y, row: row?.tag)
+        guard let row, row.tag > 0, local.x < row.frame.maxX - 24 else { pendingHover = nil; return }
+        let now = CACurrentMediaTime()
+        if moved { pendingHover = (row.tag, now) }
+        guard let pendingHover else { return }
+        guard pendingHover.index == row.tag else { self.pendingHover = nil; return }
+        if now - pendingHover.since >= 0.055 { selectTab(row) }
     }
 
     private var displayedURLs: [String] = []
@@ -227,9 +247,10 @@ struct TabSnapshot {
     }
     private var pinnedID: CGWindowID = 0
     @objc private func selectTab(_ sender: NSButton) {
-        let script = NSAppleScript(source: "tell application id \"com.apple.Safari\"\nset w to window id \(pinnedID)\nset current tab of w to tab \(sender.tag) of w\nend tell")
-        var error: NSDictionary?
-        script?.executeAndReturnError(&error)
-        if error == nil { selectedIndex = sender.tag; updateSelection() }
+        pendingHover = nil
+        guard TabSnapshot.select(sender.tag, in: pinnedID) else { return }
+        revision &+= 1
+        selectedIndex = sender.tag
+        updateSelection()
     }
 }
