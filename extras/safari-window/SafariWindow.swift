@@ -1594,6 +1594,9 @@ final class SafariView: NSView {
             Task { @MainActor in
                 guard let self, !self.displaysAsleep, self.wakeTask == nil else { return }
                 if NSRunningApplication(processIdentifier: self.canvas.targetPID) == nil { self.stop(); return }
+                if self.active, let display = self.display, let id = self.canvas.targetWindowID {
+                    RestorePinnedSpace(id, display.displayID)
+                }
                 self.promoteCaptureIfNeeded()
                 self.canvas.refreshInputWindow()
                 if self.active {

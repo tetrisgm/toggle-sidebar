@@ -61,19 +61,38 @@ extern CFArrayRef CGSCopySpacesForWindows(int connection, int mask, CFArrayRef w
 extern CFArrayRef CGSCopyManagedDisplaySpaces(int connection);
 extern int CGSManagedDisplaySetCurrentSpace(int connection, CFStringRef display, uint64_t space);
 
-void RevealSpaceForWindow(CGWindowID window) {
+static void RevealWindowSpace(CGWindowID window, NSString *displayIdentifier) {
     int connection = CGSMainConnectionID();
     NSArray *spaces = CFBridgingRelease(CGSCopySpacesForWindows(connection, 7, (__bridge CFArrayRef)@[@(window)]));
     if (spaces.count != 1) return;
     NSNumber *target = spaces.firstObject;
     NSArray *displays = CFBridgingRelease(CGSCopyManagedDisplaySpaces(connection));
     for (NSDictionary *display in displays) {
+        if (displayIdentifier && [displayIdentifier caseInsensitiveCompare:display[@"Display Identifier"]] != NSOrderedSame) continue;
         if ([[display[@"Spaces"] valueForKey:@"id64"] containsObject:target] &&
             ![display[@"Current Space"][@"id64"] isEqual:target]) {
             CGSManagedDisplaySetCurrentSpace(connection, (__bridge CFStringRef)display[@"Display Identifier"], target.unsignedLongLongValue);
             return;
         }
     }
+}
+
+void RevealSpaceForWindow(CGWindowID window) {
+    RevealWindowSpace(window, nil);
+}
+
+void RestorePinnedSpace(CGWindowID window, CGDirectDisplayID displayID) {
+    NSArray *rows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, window));
+    NSDictionary *info = rows.firstObject;
+    CGRect frame;
+    if (!info || [info[(NSString *)kCGWindowIsOnscreen] boolValue] ||
+        !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(NSString *)kCGWindowBounds], &frame) ||
+        !CGRectEqualToRect(frame, CGDisplayBounds(displayID))) return;
+    CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(displayID);
+    if (!uuid) return;
+    NSString *identifier = CFBridgingRelease(CFUUIDCreateString(NULL, uuid));
+    CFRelease(uuid);
+    if (identifier) RevealWindowSpace(window, identifier);
 }
 
 #import <dlfcn.h>
