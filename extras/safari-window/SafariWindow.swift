@@ -1050,6 +1050,7 @@ final class PrimaryButton: NSButton {
     var active = false
     var wakeTask: Task<Void, Never>?
     var displaysAsleep = false
+    private var followPaused = false
     private var undersizedSamples = 0
     var heartbeat: Timer?
     private var deferredHoverHeartbeat = false
@@ -1261,7 +1262,7 @@ final class PrimaryButton: NSButton {
         enableItem.title = "Use Minimal Window"
         enableItem.target = self; enableItem.action = #selector(toggleViewer)
         itemMenu.addItem(enableItem)
-        autoItem.title = "Enable on Launch"
+        autoItem.title = "Automatically Use with Safari"
         autoItem.target = self; autoItem.action = #selector(toggleAutomatic)
         autoItem.state = automatic ? .on : .off
         itemMenu.addItem(autoItem)
@@ -1276,16 +1277,23 @@ final class PrimaryButton: NSButton {
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { if NSApp.isActive { self?.updatePermissionControls() } }
         }
-        if !CommandLine.arguments.contains("--self-test-onboarding") { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
+        let returning = UserDefaults.standard.bool(forKey: "CompletedMinimalSetup") ||
+            UserDefaults.standard.string(forKey: "PinnedViewerFrame") != nil
+        let testing = CommandLine.arguments.contains("--self-test-onboarding")
+        if !testing && (!installed || !returning) { showViewer() }
+        if !testing {
+            notifications.addObserver(self, selector: #selector(applicationActivated(_:)),
+                                      name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        }
         for number in [SIGTERM, SIGINT] {
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler { NSApp.terminate(nil) }
             source.resume(); signalSources.append(source)
         }
-        if installed && !CommandLine.arguments.contains("--self-test-onboarding") &&
-            ((automatic && UserDefaults.standard.string(forKey: "PinnedViewerFrame") != nil) || CommandLine.arguments.contains("--verify-session")) {
-            if CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() { beginBrowsing() }
+        if !testing && installed {
+            if CommandLine.arguments.contains("--verify-session") { beginBrowsing() }
+            else if returning, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Safari" { followSafari() }
         }
         if CommandLine.arguments.contains("--verify-menu-cycle") { Task { await verifyMenuCycle() } }
         diagnostic("viewer window ready id=\(window.windowNumber) visible=\(window.isVisible)")
@@ -1366,7 +1374,23 @@ final class PrimaryButton: NSButton {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
+    @objc private func applicationActivated(_ note: Notification) {
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.bundleIdentifier == "com.apple.Safari" else { return }
+        followSafari()
+    }
+
+    private func followSafari() {
+        guard installed, automatic, !followPaused, !busy, !closing, !displaysAsleep,
+              UserDefaults.standard.bool(forKey: "CompletedMinimalSetup") ||
+                UserDefaults.standard.string(forKey: "PinnedViewerFrame") != nil else { return }
+        if active { window.deminiaturize(nil); window.orderFront(nil); return }
+        if CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() { beginBrowsing() }
+        else { showViewer() }
+    }
+
     @objc private func toggleViewer() {
+        followPaused = active
         if active { stop() }
         else { showViewer(); beginBrowsing() }
     }
@@ -1374,6 +1398,7 @@ final class PrimaryButton: NSButton {
         let enabled = !automatic
         UserDefaults.standard.set(enabled, forKey: "AutoPinSafari")
         autoItem.state = enabled ? .on : .off
+        followPaused = !enabled
         if !enabled { continueAfterPermissions = false }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -1902,6 +1927,7 @@ final class PrimaryButton: NSButton {
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
         AXUIElementSetMessagingTimeout(app, 0.25)
         AXUIElementSetMessagingTimeout(target, 0.25)
+        UserDefaults.standard.set(true, forKey: "CompletedMinimalSetup")
         active = true; canvas.inputEnabled = true; stopButton.isEnabled = true
         safari.activate(options: [])
         window.makeKeyAndOrderFront(nil)
@@ -1953,29 +1979,8 @@ final class PrimaryButton: NSButton {
             Task { @MainActor in
                 guard let self, !self.displaysAsleep, self.wakeTask == nil else { return }
                 if NSRunningApplication(processIdentifier: self.canvas.targetPID) == nil { self.stop(); return }
-                if self.active, let display = self.display, let id = self.canvas.targetWindowID {
-                    let undersized = RestorePinnedSpace(id, display.displayID)
-                    if undersized && !self.busy && self.resizeTask == nil && !self.window.inLiveResize {
-                        self.undersizedSamples += 1
-                        if self.undersizedSamples == 2, let target = self.safariWindow {
-                            let bounds = CGDisplayBounds(display.displayID)
-                            // Repair only the pinned window, after the display mode has settled.
-                            if (axValue(target, "AXFullScreen") as? Bool) == false {
-                                _ = AXUIElementSetAttributeValue(target, "AXFullScreen" as CFString, kCFBooleanTrue)
-                            } else {
-                                try? axSet(target, "AXSize", sizeValue(bounds.size))
-                                try? axSet(target, "AXPosition", positionValue(bounds.origin))
-                            }
-                            diagnostic("repairing undersized pinned Safari window on virtual display")
-                        } else if self.undersizedSamples >= 8 {
-                            self.lastFailure = "Safari stopped filling the temporary display. Your Safari window has been restored."
-                            self.stop()
-                            return
-                        }
-                    } else {
-                        self.undersizedSamples = 0
-                    }
-                }
+                if self.active, let display = self.display, let id = self.canvas.targetWindowID,
+                   !self.maintainPinnedGeometry(id, on: display) { self.stop(); return }
                 self.promoteCaptureIfNeeded()
                 if self.leftSlide.target > 0 && self.expandedTabs.isScrubbing && !self.deferredHoverHeartbeat {
                     self.deferredHoverHeartbeat = true
@@ -2716,6 +2721,29 @@ final class PrimaryButton: NSButton {
         displayCapture = capture
         diagnostic("video-only display capture started")
     }
+    func maintainPinnedGeometry(_ id: CGWindowID, on display: SidebarVirtualDisplay) -> Bool {
+        let undersized = RestorePinnedSpace(id, display.displayID)
+        if undersized && !busy && resizeTask == nil && !window.inLiveResize {
+            undersizedSamples += 1
+            if undersizedSamples == 2, let target = safariWindow {
+                let bounds = CGDisplayBounds(display.displayID)
+                // Repair only the pinned window, after the display mode has settled.
+                if (axValue(target, "AXFullScreen") as? Bool) == false {
+                    _ = AXUIElementSetAttributeValue(target, "AXFullScreen" as CFString, kCFBooleanTrue)
+                } else {
+                    try? axSet(target, "AXSize", sizeValue(bounds.size))
+                    try? axSet(target, "AXPosition", positionValue(bounds.origin))
+                }
+                diagnostic("repairing undersized pinned Safari window on virtual display")
+            } else if undersizedSamples >= 8 {
+                lastFailure = "Safari stopped filling the temporary display. Your Safari window has been restored."
+                return false
+            }
+        } else {
+            undersizedSamples = 0
+        }
+        return true
+    }
     func viewportSize(_ size: CGSize) -> CGSize {
         CGSize(width: min(4096, max(640, size.width.rounded())), height: min(4096, max(480, size.height.rounded())))
     }
@@ -2749,7 +2777,7 @@ final class PrimaryButton: NSButton {
         CGSize(width: window.frame.width, height: window.frame.height + chromeAllowance)
     }
     private func saveViewerFrame() {
-        if windowReady, !busy, !closing, !window.inLiveResize {
+        if windowReady, active, !busy, !closing, !window.inLiveResize {
             UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: "PinnedViewerFrame")
         }
     }

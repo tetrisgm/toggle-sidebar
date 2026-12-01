@@ -58,7 +58,7 @@ be completed for public distribution; packaging alone does not make it Gatekeepe
    the app does not grant permissions or change security settings.
    Each permission button disappears after access is recognised, including when returning from Settings.
 3. Setup continues after both approvals. If macOS requires a relaunch, quit and reopen Minimalism for Safari, to continue.
-4. The same window becomes borderless. In the menu bar, **Use Minimal Window** switches the current session on or off. Turn off **Enable on Launch** to start with the welcome screen instead. **Show Minimalism for Safari** brings the window back. Test clicking, typing, scrolling, and moving toward the top edge.
+4. The same window becomes borderless. In the menu bar, **Use Minimal Window** switches the current session on or off. After setup, Minimalism stays in the menu bar without a Dock icon. **Automatically Use with Safari** opens the viewer when you switch to Safari. Turn it off for manual use. **Show Minimalism for Safari** brings the window back. Test clicking, typing, scrolling, and moving toward the top edge.
 5. The viewer includes native hover controls: the left edge reveals a scrollable list of Safari tabs and slides the page to the right.
    The viewer clips the right edge until the list closes. Safari stays in Separate layout. It reads Safari’s reveal zone, delay and movement tolerance from `~/.config/edge-sidebar.json`
    (current defaults: 75 px, 40 ms and 8 px). Opening the list preserves the active tab. Move vertically to another row or click a row to switch tabs.
@@ -124,6 +124,8 @@ Use the executable inside a built app:
 
 The display check briefly adds a display, then verifies the original active-display IDs are restored.
 Run it only when no other display configuration is changing.
+
+With Safari in the background, run the installed executable with `--verify-isolated-geometry` to create a disposable page on a separate virtual display, force its window to shrink and check automatic recovery. The check addresses the new window by ID and closes its document on exit.
 
 The private API declarations were checked against
 [Chromium's virtual display tests](https://chromium.googlesource.com/chromium/src/+/HEAD/ui/display/mac/test/virtual_display_util_mac.mm).

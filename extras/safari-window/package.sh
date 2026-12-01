@@ -23,7 +23,7 @@ Minimalism for Safari — experimental preview
 4. Return to Minimalism for Safari. Setup continues when both permissions are ready.
    If macOS requests a relaunch, quit and reopen the app.
 
-The menu-bar icon lets you show the window, switch the minimal window on or off, or turn off automatic launch into the viewer.
+The menu-bar icon lets you show the window, switch the minimal window on or off, or turn off Automatically Use with Safari.
 Command-period restores Safari. Command-Q restores Safari and quits.
 
 This preview is signed locally, but is not a notarized public release.

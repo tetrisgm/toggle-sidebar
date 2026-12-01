@@ -57,7 +57,7 @@ if CommandLine.arguments.contains("--self-test-visual-chrome") {
     MainActor.assumeIsolated {
         let app = NSApplication.shared
         let delegate = App()
-        app.setActivationPolicy(.regular)
+        app.setActivationPolicy(.accessory)
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         require(delegate.startButton.title == "Get Started" && !delegate.startButton.isHidden && delegate.permissionRows.isHidden && delegate.dragHelp.isHidden, "welcome should introduce the product before permissions")
         let content = delegate.window.contentView!
@@ -247,11 +247,147 @@ if CommandLine.arguments.contains("--self-test-visual-chrome") {
         print("PASS: suggestion panel and page clicks resolve to their respective windows")
         print("PASS: letterboxing, display offset, corners and centre map correctly")
     }
+} else if CommandLine.arguments.contains("--verify-isolated-geometry") {
+    // Apple events create one uniquely marked document in background Safari.
+    // Every geometry operation below is addressed to its verified new window ID.
+    Task { @MainActor in
+        @MainActor func run() async throws {
+            guard AXIsProcessTrusted(),
+                  let safari = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").first,
+                  NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.Safari" else {
+                throw Failure.message("Recovery check needs Accessibility and Safari running in the background.")
+            }
+            let html = "<title>Minimalism recovery \(UUID().uuidString)</title><body style='background:#176b53'></body>"
+            let fixtureURL = "data:text/html;base64," + Data(html.utf8).base64EncodedString()
+            func script(_ body: String) throws -> NSAppleEventDescriptor {
+                var error: NSDictionary?
+                let result = NSAppleScript(source: "tell application id \"com.apple.Safari\"\n" + body + "\nend tell")?.executeAndReturnError(&error)
+                guard error == nil, let result else { throw Failure.message("Safari refused the disposable document operation.") }
+                return result
+            }
+            let original = try script("return id of every window")
+            let existing = Set((0..<original.numberOfItems).compactMap { original.atIndex($0 + 1)?.int32Value })
+            _ = try script("make new document with properties {URL:\"\(fixtureURL)\"}")
+            defer { _ = try? script("close (every document whose URL is \"\(fixtureURL)\")") }
+            let app = AXUIElementCreateApplication(safari.processIdentifier)
+            AXUIElementSetMessagingTimeout(app, 0.5)
+            var target: AXUIElement?
+            for _ in 0..<40 {
+                let candidates = try script("return id of (every window whose URL of current tab is \"\(fixtureURL)\")")
+                if let newID = candidates.atIndex(1)?.int32Value, !existing.contains(newID) {
+                    let windows = axValue(app, "AXWindows") as? [AXUIElement] ?? []
+                    target = windows.first { var n: CGWindowID = 0; return _AXUIElementGetWindow($0, &n) == .success && n == UInt32(bitPattern: newID) }
+                    if target != nil { break }
+                }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard let target else { throw Failure.message("Could not isolate a new Safari window.") }
+            var id: CGWindowID = 0
+            guard _AXUIElementGetWindow(target, &id) == .success, id != 0 else { throw Failure.message("Missing disposable window ID.") }
+            let previous = activeDisplays()
+            guard let display = SidebarVirtualDisplay(width: 1280, height: 960) else { throw Failure.message("Cannot create test display.") }
+            defer { withExtendedLifetime(display) {} }
+            for _ in 0..<30 {
+                if CGDisplayIsActive(display.displayID) != 0, CGDisplayBounds(display.displayID).width == 1280 { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            let bounds = CGDisplayBounds(display.displayID)
+            guard bounds.size == CGSize(width: 1280, height: 960), previous.values.allSatisfy({ !$0.intersects(bounds) }),
+                  previous.allSatisfy({ activeDisplays()[$0.key] == $0.value }) else { throw Failure.message("Test display geometry is not isolated.") }
+            let small = CGRect(x: bounds.minX + 75, y: bounds.minY + 60, width: 800, height: 540)
+            if (axValue(target, "AXFullScreen") as? Bool) == true {
+                try axSet(target, "AXFullScreen", kCFBooleanFalse)
+                for _ in 0..<50 {
+                    try await Task.sleep(for: .milliseconds(100))
+                    if (axValue(target, "AXFullScreen") as? Bool) == false { break }
+                }
+            }
+            diagnostic("isolated setup pid=\(safari.processIdentifier) id=\(id) initial=\(String(describing: pointOf(target))) size=\(String(describing: sizeOf(target))) display=\(bounds)")
+            func actual() -> CGRect? {
+                guard let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
+                      let row = rows.first, row[kCGWindowOwnerPID as String] as? Int32 == safari.processIdentifier,
+                      row[kCGWindowIsOnscreen as String] as? Bool == true,
+                      let dict = row[kCGWindowBounds as String] as? NSDictionary else { return nil }
+                return CGRect(dictionaryRepresentation: dict)
+            }
+            func makeSmall() async throws -> CGRect {
+                for _ in 0..<30 {
+                    try? axSet(target, "AXPosition", positionValue(small.origin))
+                    try? axSet(target, "AXSize", sizeValue(small.size))
+                    if let frame = actual(), bounds.contains(frame), frame.width < 1000, frame.height < 800 { return frame }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                throw Failure.message("Test window did not shrink on its own display.")
+            }
+            _ = try await makeSmall()
+            try axSet(target, "AXFullScreen", kCFBooleanTrue)
+            for _ in 0..<50 {
+                if actual() == bounds { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard actual() == bounds else { throw Failure.message("Could not establish full-size baseline.") }
+            func pageSamples() async throws -> [NSColor] {
+                let shareable = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                guard let screen = shareable.displays.first(where: { $0.displayID == display.displayID }) else { return [] }
+                let config = SCStreamConfiguration()
+                config.width = 1280; config.height = 960; config.showsCursor = false
+                let image = try await SCScreenshotManager.captureImage(
+                    contentFilter: SCContentFilter(display: screen, excludingWindows: []), configuration: config)
+                let bitmap = NSBitmapImageRep(cgImage: image)
+                return [32, 640, 1248].flatMap { x in
+                    [160, 480, 928].compactMap { y in bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) }
+                }
+            }
+            var baseline = [NSColor]()
+            for _ in 0..<12 {
+                baseline = try await pageSamples()
+                if baseline.count == 9, baseline.allSatisfy({ $0.redComponent < 0.2 && $0.greenComponent > 0.3 && $0.greenComponent > $0.blueComponent + 0.03 }) { break }
+                baseline = []
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            guard baseline.count == 9 else { throw Failure.message("Full-size baseline did not show the test page at all nine points.") }
+            try axSet(target, "AXFullScreen", kCFBooleanFalse)
+            for _ in 0..<50 {
+                if (axValue(target, "AXFullScreen") as? Bool) == false { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            let before = try await makeSmall()
+            let controller = App()
+            controller.window = ViewerWindow(contentRect: CGRect(origin: .zero,size: bounds.size), styleMask: .borderless, backing: .buffered, defer: false)
+            controller.safariWindow = target
+            diagnostic("geometry test undersized PID=\(safari.processIdentifier) window=\(id) size=\(before.size) display=\(bounds.size)")
+            controller.display = display
+            let timer = Timer(timeInterval: 1, repeats: true) { _ in
+                MainActor.assumeIsolated {
+                    if let testDisplay = controller.display { _ = controller.maintainPinnedGeometry(id, on: testDisplay) }
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            defer { timer.invalidate() }
+            for _ in 0..<12 {
+                try await Task.sleep(for: .seconds(1))
+                if let frame = actual(), frame == bounds, (axValue(target, "AXFullScreen") as? Bool) == true {
+                    let samples = try await pageSamples()
+                    guard samples.count == 9, zip(samples, baseline).allSatisfy({ c, b in
+                        abs(c.redComponent - b.redComponent) < 0.03 && abs(c.greenComponent - b.greenComponent) < 0.03 &&
+                            abs(c.blueComponent - b.blueComponent) < 0.03
+                    }) else { continue }
+                    diagnostic("PASS 9 captured page samples across the recovered display")
+                    diagnostic("PASS isolated Safari geometry window=\(id) from=\(before.size) to=\(frame.size)")
+                    return
+                }
+            }
+            throw Failure.message("Safari did not recover; last observed frame \(String(describing: actual())).")
+        }
+        do { try await run(); exit(0) }
+        catch { diagnostic("FAIL isolated Safari geometry: \(error.localizedDescription)"); exit(1) }
+    }
+    RunLoop.main.run()
 } else {
     MainActor.assumeIsolated {
         let app = NSApplication.shared
         let delegate = App()
-        app.setActivationPolicy(.regular); app.delegate = delegate
+        app.setActivationPolicy(.accessory); app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
     }
 }
