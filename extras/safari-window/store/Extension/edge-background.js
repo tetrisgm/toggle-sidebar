@@ -1,5 +1,16 @@
 // Trust Safari's sender identity and check window membership again before each mutation.
 browser.runtime.onMessage.addListener(async (message, sender) => {
+    if (message?.channel === "minimal-toolbar") {
+        if (sender.url !== browser.runtime.getURL("options.html")) return false;
+        const tab = await browser.tabs.get(message.tabId);
+        if (message.action === "toggle") return toggleTab(tab);
+        if (message.action !== "fresh") return false;
+        const url = new URL(message.url);
+        if (!["https:", "http:"].includes(url.protocol)) return false;
+        const win = await browser.windows.create({ type: "popup", url: url.href, incognito: tab.incognito });
+        await browser.storage.session.set({ [originKey(win.id)]: { fresh: true } });
+        return true;
+    }
     if (message?.channel !== "minimal-edges" || sender.frameId !== 0 || !sender.tab) return;
     const windowId = sender.tab.windowId;
     const key = "source-" + windowId;

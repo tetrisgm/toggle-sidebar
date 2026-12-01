@@ -5,9 +5,29 @@ async function loadPreference() {
     checkbox.checked = automatic;
     checkbox.disabled = false;
 }
+async function runAction(action, url) {
+    const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+    if (!tab) throw new Error();
+    const ok = await browser.runtime.sendMessage({ channel: "minimal-toolbar", action, tabId: tab.id, url });
+    if (!ok) throw new Error();
+}
+document.getElementById("toggle").onclick = async () => {
+    try {
+        await runAction("toggle");
+        window.close();
+    } catch {
+        status.textContent = "Safari couldn’t move this tab.";
+    }
+};
 const supportsTransfer = typeof browser.tabs.move === "function";
 document.getElementById("live-controls").hidden = !supportsTransfer;
 document.getElementById("fresh-controls").hidden = supportsTransfer;
+if (!supportsTransfer) {
+    browser.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+        const input = document.getElementById("address");
+        if (!input.value && /^https?:\/\//i.test(tab?.url ?? "")) input.value = tab.url;
+    }).catch(() => {});
+}
 document.getElementById("fresh-window").onsubmit = async event => {
     event.preventDefault();
     const submit = event.submitter;
@@ -15,9 +35,7 @@ document.getElementById("fresh-window").onsubmit = async event => {
     try {
         const url = new URL(document.getElementById("address").value);
         if (!["http:", "https:"].includes(url.protocol)) throw new Error();
-        const source = await browser.windows.getCurrent();
-        const created = await browser.windows.create({ type: "popup", url: url.href, incognito: source.incognito });
-        await browser.storage.session.set({ ["source-" + created.id]: { fresh: true } });
+        await runAction("fresh", url.href);
         status.textContent = "Compact window opened.";
     } catch {
         status.textContent = "Couldn’t open that address. Enter an HTTP or HTTPS website address.";

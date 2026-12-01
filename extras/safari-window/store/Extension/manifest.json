@@ -4,7 +4,8 @@
   "description": "Move the current Safari tab into a compact window and return it to a regular window when you\u2019re done.",
   "version": "0.5",
   "action": {
-    "default_title": "Toggle Minimal Window"
+    "default_title": "Minimalism for Safari",
+    "default_popup": "options.html"
   },
   "background": {
     "scripts": [
@@ -36,7 +37,8 @@
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'"
   },
   "permissions": [
-    "storage"
+    "storage",
+    "activeTab"
   ],
   "content_scripts": [
     {

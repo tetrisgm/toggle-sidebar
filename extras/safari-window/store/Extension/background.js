@@ -78,13 +78,13 @@ browser.windows.onRemoved.addListener(id => {
 async function toggleTab(tab) {
     if (!Number.isInteger(tab.id) || pending.has(tab.id)) return;
     if (typeof browser.tabs.move !== "function") {
-        await browser.runtime.openOptionsPage();
-        return;
+        return false;
     }
     pending.add(tab.id);
     try {
         await toggleWindow(tab);
         await browser.action.setBadgeText({ text: "" });
+        return true;
     } catch (error) {
         await browser.action.setBadgeText({ text: "!" });
         console.error("Safari could not move this tab into the requested window.", error);
