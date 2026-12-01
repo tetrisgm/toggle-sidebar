@@ -58,7 +58,7 @@ Share the DMG. The output directory also contains its SHA-256 checksum and Apple
 
 ## TestFlight and the Mac App Store
 
-The current virtual display and Space management use undocumented CoreGraphics interfaces. An external TestFlight beta goes through Beta App Review. A Store candidate needs a supported implementation of the window experience, a working App Sandbox configuration and explicit consent before enabling launch at login. Verify Safari control, input forwarding and capture in that sandbox before investing in Store packaging. [App Review Guidelines §§2.4.5 and 2.5.1](https://developer.apple.com/app-store/review/guidelines/)
+The [sandboxed Safari extension target](store/README.md) uses Safari’s public window and tab APIs. It moves a live tab into a Safari-managed compact window. The virtual-display viewer described on this page remains a separate direct-download beta because of its undocumented CoreGraphics dependencies. [App Review Guidelines §§2.4.5 and 2.5.1](https://developer.apple.com/app-store/review/guidelines/)
 
 ## Try it
 
