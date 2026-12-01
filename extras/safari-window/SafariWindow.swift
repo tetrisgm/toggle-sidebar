@@ -117,6 +117,7 @@ final class SafariView: NSView {
         return CGRect(x: displayBounds.minX, y: displayBounds.minY + (showsToolbar ? min(menuHeight, inset) : inset),
                       width: displayBounds.width, height: displayBounds.height - inset)
     }
+    var panelWidth: CGFloat = 0 { didSet { updateCrop() } }
     let captureLayer = CALayer()
     override func layout() {
         super.layout()
@@ -145,7 +146,7 @@ final class SafariView: NSView {
         guard sourceRect.width > 0, sourceRect.height > 0 else { return .zero }
         let scale = min(bounds.width / sourceRect.width, bounds.height / sourceRect.height)
         let size = CGSize(width: sourceRect.width * scale, height: sourceRect.height * scale)
-        return CGRect(x: 0, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+        return CGRect(x: panelWidth, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
     }
     func mapped(_ point: NSPoint) -> CGPoint {
         let rect = imageRect
@@ -558,6 +559,8 @@ final class SafariView: NSView {
     var heartbeat: Timer?
     var pointerDisplayLink: CADisplayLink?
     let tabPreview = TabPreview()
+    let expandedTabs = TabPreview()
+    let tabsScroll = NSScrollView()
     var hover: SafariHover?
     var lastHitCheck: TimeInterval = 0
     var viewerHit = false
@@ -645,6 +648,7 @@ final class SafariView: NSView {
         controls.spacing = 10
         canvas.wantsLayer = true
         canvas.layer?.backgroundColor = NSColor.black.cgColor
+        canvas.layer?.masksToBounds = true
         canvas.captureLayer.contentsGravity = .resize
         canvas.layer?.addSublayer(canvas.captureLayer)
         canvas.isHidden = true
@@ -1055,6 +1059,27 @@ final class SafariView: NSView {
                 tabPreview.show(in: canvas, windowID: id)
             } else { tabPreview.removeFromSuperview() }
         }
+        hover.onPanel = { [weak self] visible in
+            guard let self else { return }
+            if visible, let id = canvas.targetWindowID {
+                tabsScroll.frame = CGRect(x: 0, y: 0, width: 240, height: canvas.bounds.height)
+                tabsScroll.autoresizingMask = [.height]
+                tabsScroll.hasVerticalScroller = true
+                tabsScroll.scrollerStyle = .overlay
+                let document = NSView(frame: tabsScroll.bounds)
+                expandedTabs.removeFromSuperview()
+                expandedTabs.show(in: document, windowID: id, expanded: true)
+                guard expandedTabs.superview != nil else { return }
+                document.frame.size.height = max(canvas.bounds.height, expandedTabs.fittingSize.height + 4)
+                tabsScroll.documentView = document
+                canvas.addSubview(tabsScroll)
+                document.scroll(NSPoint(x: 0, y: document.bounds.height - tabsScroll.bounds.height))
+                canvas.panelWidth = 240
+            } else {
+                canvas.panelWidth = 0
+                tabsScroll.removeFromSuperview()
+            }
+        }
         canvas.willMiddleClickLink = { [weak self, weak hover] in
             guard let self, let hover, let id = self.canvas.targetWindowID else { return }
             func tabCount() -> Int32? {
@@ -1130,7 +1155,6 @@ final class SafariView: NSView {
             self?.canvas.updateCrop()
             if visible { self?.refreshToolbarCrop() }
         }
-        hover.onFailure = { [weak self] message in self?.lastFailure = message; self?.stop() }
         refreshToolbarCrop()
         pointerDisplayLink = canvas.displayLink(target: self, selector: #selector(displayDidRefresh(_:)))
         pointerDisplayLink?.add(to: .main, forMode: .common)
@@ -1212,7 +1236,6 @@ final class SafariView: NSView {
                 hover.testing = true
                 for _ in 0..<12 {
                     hover.refreshStartPage()
-                    try await hover.settle()
                     if (try? hover.verifyIconStrip()) != nil { break }
                     try await Task.sleep(nanoseconds: 150_000_000)
                 }
@@ -1295,7 +1318,6 @@ final class SafariView: NSView {
             canvas.updateMiddlePointer(at:point,overViewer:true,pressed:false)
             try await Task.sleep(nanoseconds: 600_000_000)
             guard try script("return count of (tabs of w whose URL is \"https://example.org/#viewer-middle\")").int32Value == 1 else { throw Failure.message("Middle link did not open tab.") }
-            try await hover.settle()
             try hover.verifyIconStrip()
             guard tabPreview.superview === canvas, !tabPreview.arrangedSubviews.isEmpty,
                   canvas.displayBounds == frameBeforePreview, pointOf(link) == stablePosition else {
@@ -1304,7 +1326,6 @@ final class SafariView: NSView {
             diagnostic("PASS middle-click preview visible with unchanged page link position and viewport")
             try await Task.sleep(nanoseconds: 2600_000_000)
             hover.refreshStartPage()
-            try await hover.settle()
 
         }
     }
@@ -1474,7 +1495,8 @@ final class SafariView: NSView {
                 point = viewerHit && canvas.imageRect.contains(local) ? canvas.mapped(local) : nil
             }
             canvas.updateHoverCursor(at: point)
-            hover.tick(point, nearTop: nearTop, editing: canvas.addressEditing)
+            let hoverPoint = viewerHit && canvas.bounds.contains(local) ? CGPoint(x: hover.bounds.minX + local.x, y: hover.bounds.midY) : point
+            hover.tick(hoverPoint, nearTop: nearTop, editing: canvas.addressEditing)
         }
     }
     private func captureConfiguration(_ bounds: CGRect) -> SCStreamConfiguration {

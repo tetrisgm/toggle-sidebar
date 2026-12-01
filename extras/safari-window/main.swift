@@ -99,6 +99,19 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
     CGGetActiveDisplayList(32, &ids, &count)
     require(Set(ids.prefix(Int(count))) == before, "display cleanup failed")
     print("PASS: original display set restored")
+} else if CommandLine.arguments.contains("--self-test-slide-tabs") {
+    MainActor.assumeIsolated {
+        guard let argument = CommandLine.arguments.last, let id = UInt32(argument) else { exit(1) }
+        let canvas = SafariView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        canvas.displayBounds = canvas.bounds
+        let list = TabPreview()
+        let document = NSView(frame: canvas.bounds)
+        list.show(in: document, windowID: id, expanded: true)
+        document.layoutSubtreeIfNeeded()
+        let rows = list.arrangedSubviews.compactMap { $0 as? NSButton }
+        require(!rows.isEmpty && rows.allSatisfy { $0.frame.width == 230 && !$0.title.isEmpty }, "missing Safari tab rows")
+        print("PASS: displayed titles for", rows.count, "live Safari tabs in an offscreen tab list")
+    }
 } else if CommandLine.arguments.contains("--self-test-mapping") {
     MainActor.assumeIsolated {
         let view = SafariView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
@@ -123,6 +136,14 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
         require(view.imageRect.width < view.bounds.width && view.imageRect.minX == 0, "letterboxed tab column must touch the left edge")
         require(view.captureLayer.frame == view.imageRect, "render and input frames differ")
         require(view.mapped(CGPoint(x: 0, y: 400)).x == view.displayBounds.minX, "left edge missed Safari")
+        let before = view.imageRect, middle = CGPoint(x: 600, y: 400)
+        let source = view.mapped(middle)
+        for offset: CGFloat in [240, 0, 240, 0] {
+            view.panelWidth = offset
+            require(view.imageRect == before.offsetBy(dx: offset, dy: 0), "panel resized the page")
+            require(view.mapped(CGPoint(x: middle.x + offset, y: middle.y)) == source, "panel displaced click target")
+        }
+        print("PASS: opening and closing tab list translates capture and clicks without scaling")
         view.targetPID = 42
         view.targetWindowID = 10
         func window(_ id: Int, _ pid: Int, _ frame: CGRect) -> [String: Any] {

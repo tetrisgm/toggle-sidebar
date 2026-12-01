@@ -3,11 +3,23 @@ import CryptoKit
 import SQLite3
 
 // An overlay on the viewer canvas. Its size never participates in Safari's layout.
+private final class TabRow: NSButton {
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach { removeTrackingArea($0) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited], owner: self))
+    }
+    override func mouseEntered(with event: NSEvent) {
+        if imagePosition != .imageOnly, let action { sendAction(action, to: target) }
+    }
+}
+
 @MainActor final class TabPreview: NSStackView {
-    func show(in canvas: NSView, windowID: CGWindowID) {
-        let script = NSAppleScript(source: "tell application id \"com.apple.Safari\" to get URL of every tab of window id \(windowID)")
+    func show(in canvas: NSView, windowID: CGWindowID, expanded: Bool = false) {
+        let script = NSAppleScript(source: "tell application id \"com.apple.Safari\" to tell window id \(windowID) to get {URL of every tab, name of every tab}")
         var error: NSDictionary?
-        guard let urls = script?.executeAndReturnError(&error), error == nil, urls.numberOfItems > 0 else { return }
+        guard let result = script?.executeAndReturnError(&error), error == nil, let urls = result.atIndex(1), urls.numberOfItems > 0 else { return }
+        let titles = result.atIndex(2)
         arrangedSubviews.forEach { $0.removeFromSuperview() }
         orientation = .vertical
         spacing = 4
@@ -24,7 +36,8 @@ import SQLite3
         defer { sqlite3_finalize(query) }
 
         let capacity = max(1, Int((canvas.bounds.height - 20) / 28))
-        for i in max(1, urls.numberOfItems - capacity + 1)...urls.numberOfItems {
+        let first = expanded ? 1 : max(1, urls.numberOfItems - capacity + 1)
+        for i in first...urls.numberOfItems {
             let url = urls.atIndex(i)?.stringValue ?? ""
             var icon: NSImage?
             if let query {
@@ -36,13 +49,19 @@ import SQLite3
                     icon = NSImage(contentsOf: cache.appendingPathComponent("favicons").appendingPathComponent(name))
                 }
             }
-            let button = NSButton(image: icon ?? NSImage(systemSymbolName: "globe", accessibilityDescription: "Tab")!, target: self, action: #selector(selectTab(_:)))
+            let button = TabRow(image: icon ?? NSImage(systemSymbolName: "globe", accessibilityDescription: "Tab")!, target: self, action: #selector(selectTab(_:)))
+            if expanded {
+                button.title = titles?.atIndex(i)?.stringValue ?? url
+                button.imagePosition = .imageLeading
+                button.alignment = .left
+                button.cell?.lineBreakMode = .byTruncatingTail
+            }
             button.tag = i
             button.isBordered = false
             button.imageScaling = .scaleProportionallyDown
             button.toolTip = URL(string: url)?.host
             addArrangedSubview(button)
-            button.widthAnchor.constraint(equalToConstant: 24).isActive = true
+            button.widthAnchor.constraint(equalToConstant: expanded ? 230 : 24).isActive = true
             button.heightAnchor.constraint(equalToConstant: 24).isActive = true
         }
         pinnedID = windowID

@@ -55,9 +55,9 @@ be completed for public distribution; packaging alone does not make it Gatekeepe
    Each permission button disappears after access is recognised, including when returning from Settings.
 3. Setup continues after both approvals. If macOS requires a relaunch, quit and reopen Safari Window, then click **Pin Safari in Fullscreen Window**.
 4. The viewer becomes borderless. Test clicking, typing, scrolling, and moving toward the top edge.
-5. The viewer includes native hover controls: the left edge reveals expanded Vertical tabs; moving right or leaving
-   returns to Separate. It reads Safari’s reveal zone, delay and movement tolerance from `~/.config/edge-sidebar.json`
-   (current defaults: 75 px, 40 ms and 8 px). The leftmost 160 px of a tab row switches tabs using Accessibility.
+5. The viewer includes native hover controls: the left edge reveals a scrollable list of Safari tabs and slides the page to the right.
+   The viewer clips the right edge until the list closes. Safari stays in Separate layout. It reads Safari’s reveal zone, delay and movement tolerance from `~/.config/edge-sidebar.json`
+   (current defaults: 75 px, 40 ms and 8 px). Hovering a row switches to its tab.
    Within 52 points of the top, the viewer reveals its window controls and Safari’s native tab row and address field.
    Moving below the controls or leaving the window hides both. The viewer crops the captured display and maps pointer input to the same region.
 6. **Command–Option–drag** moves the viewer. Resize using its edges; Safari’s logical viewport follows the viewer so pages reflow at normal size.
