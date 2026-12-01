@@ -707,43 +707,278 @@ final class SafariView: NSView {
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
 }
 
-// A borderless reading window over a landscape, drawn at the display scale.
-private final class WelcomeArtwork: NSView {
-    override var intrinsicContentSize: NSSize { NSSize(width: 400, height: 150) }
+// Static pieces of the welcome demo, drawn top-left in a 560×250 design space.
+private enum HeroArt {
+    static func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: r, green: g, blue: b, alpha: a)
+    }
+    static func serif(_ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
+        let base = NSFont.systemFont(ofSize: size, weight: weight)
+        return base.fontDescriptor.withDesign(.serif).flatMap { NSFont(descriptor: $0, size: size) } ?? base
+    }
+    static func box(_ rect: CGRect, _ color: NSColor, radius: CGFloat = 0) {
+        color.setFill()
+        NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+    }
+    static func text(_ string: String, _ font: NSFont, _ color: NSColor, in rect: CGRect, kern: CGFloat = 0,
+                     leading: CGFloat = 0, align: NSTextAlignment = .left, truncate: Bool = false) {
+        let style = NSMutableParagraphStyle()
+        style.alignment = align
+        style.lineBreakMode = truncate ? .byTruncatingTail : .byWordWrapping
+        if leading > 0 { style.minimumLineHeight = leading; style.maximumLineHeight = leading }
+        NSAttributedString(string: string, attributes: [.font: font, .foregroundColor: color, .kern: kern, .paragraphStyle: style])
+            .draw(with: rect, options: [.usesLineFragmentOrigin])
+    }
+    static func image(_ size: CGSize, scale: CGFloat, _ draw: @escaping (CGRect) -> Void) -> Any {
+        NSImage(size: size, flipped: true) { rect in draw(rect); return true }.layerContents(forContentsScale: scale)
+    }
 
-    override func draw(_ dirtyRect: NSRect) {
+    static func page(_ r: CGRect) {
+        box(r, rgb(0.984, 0.969, 0.941))
+        let ink = rgb(0.11, 0.11, 0.13), rust = rgb(0.76, 0.31, 0.20), grey = rgb(0.45, 0.44, 0.43)
+        let x: CGFloat = 44, w: CGFloat = 274
+        text("FIELD NOTES  ·  NO. 12", .systemFont(ofSize: 7.5, weight: .bold), rust,
+             in: CGRect(x: x, y: 26, width: w, height: 11), kern: 1.1)
+        text("The Long Way\nAround the Lake", serif(25, .bold), ink,
+             in: CGRect(x: x, y: 40, width: w, height: 60), kern: -0.3, leading: 28)
+        text("Words by Mara Lindqvist  ·  9 min read", .systemFont(ofSize: 8.5, weight: .medium), grey,
+             in: CGRect(x: x, y: 104, width: w, height: 12))
+        box(CGRect(x: x, y: 123, width: 28, height: 1.5), rust)
+        text("By the third morning the ferry had stopped feeling like transport and started feeling like a habit. "
+             + "We left the car at the northern landing, shouldered two days of bread and coffee, and followed the "
+             + "shoreline path to where the map gave up drawing it. The water kept its own hours, silver before "
+             + "breakfast and green by noon, and nobody on the trail seemed in any hurry to arrive.",
+             serif(9.5, .regular), rgb(0.24, 0.24, 0.27), in: CGRect(x: x, y: 133, width: w, height: 150), leading: 14.5)
+        picture(CGRect(x: 346, y: 30, width: 170, height: 186))
+        text("Dawn at the northern landing.", serif(7.5, .regular), grey, in: CGRect(x: 346, y: 222, width: 170, height: 11))
+    }
+    static func picture(_ f: CGRect) {
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
-        let frame = bounds.insetBy(dx: 1, dy: 1)
-        NSBezierPath(roundedRect: frame, xRadius: 18, yRadius: 18).addClip()
-        func color(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> NSColor {
-            NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
+        NSBezierPath(roundedRect: f, xRadius: 5, yRadius: 5).addClip()
+        let w = f.width, h = f.height
+        func at(_ px: CGFloat, _ py: CGFloat) -> CGPoint { CGPoint(x: f.minX + w * px, y: f.minY + h * py) }
+        NSGradient(colors: [rgb(0.36, 0.45, 0.70), rgb(0.86, 0.62, 0.60), rgb(0.98, 0.78, 0.60)])?
+            .draw(from: at(0.5, 0), to: at(0.5, 0.62), options: [.drawsAfterEndingLocation])
+        let sun = at(0.66, 0.40)
+        rgb(1, 0.89, 0.72).setFill()
+        NSBezierPath(ovalIn: CGRect(x: sun.x - 10, y: sun.y - 10, width: 20, height: 20)).fill()
+        let ridge = NSBezierPath()
+        ridge.move(to: at(0, 1)); ridge.line(to: at(0, 0.52))
+        ridge.curve(to: at(1, 0.60), controlPoint1: at(0.33, 0.36), controlPoint2: at(0.64, 0.66))
+        ridge.line(to: at(1, 1)); ridge.close()
+        rgb(0.40, 0.40, 0.56).setFill(); ridge.fill()
+        NSGradient(starting: rgb(0.93, 0.70, 0.62), ending: rgb(0.45, 0.50, 0.70))?
+            .draw(from: at(0.5, 0.64), to: at(0.5, 1), options: [])
+        for (py, width) in [(0.68, 26.0), (0.73, 18.0), (0.79, 10.0)] as [(CGFloat, CGFloat)] {
+            box(CGRect(x: sun.x - width / 2, y: f.minY + h * py, width: width, height: 1.5), rgb(1, 0.90, 0.76, 0.8), radius: 0.75)
         }
-        NSGradient(starting: color(0.96, 0.73, 0.59), ending: color(0.39, 0.49, 0.72))?.draw(in: frame, angle: 80)
-        let w = frame.width, h = frame.height
-        color(1, 0.89, 0.72).setFill()
-        NSBezierPath(ovalIn: NSRect(x: w * 0.68, y: h * 0.55, width: 30, height: 30)).fill()
-        func ridge(height: CGFloat, bend: CGFloat, fill: NSColor) {
-            let path = NSBezierPath()
-            path.move(to: .zero)
-            path.line(to: NSPoint(x: 0, y: height))
-            path.curve(to: NSPoint(x: w, y: h * 0.28), controlPoint1: NSPoint(x: w * 0.33, y: height + bend), controlPoint2: NSPoint(x: w * 0.64, y: height - bend))
-            path.line(to: NSPoint(x: w, y: 0))
-            path.close()
-            fill.setFill()
-            path.fill()
+        let shore = NSBezierPath()
+        shore.move(to: at(0, 1)); shore.line(to: at(0, 0.80))
+        shore.curve(to: at(0.78, 1), controlPoint1: at(0.30, 0.76), controlPoint2: at(0.55, 0.92))
+        shore.close()
+        rgb(0.16, 0.20, 0.30).setFill(); shore.fill()
+    }
+    // The column is 28pt taller than the page so it also covers the corner beside the address bar.
+    static func column(_ r: CGRect) {
+        box(r, rgb(0.145, 0.145, 0.155))
+        box(CGRect(x: r.maxX - 0.5, y: 0, width: 0.5, height: r.height), rgb(1, 1, 1, 0.08))
+        let tabs: [(String, NSColor)] = [
+            ("The Long Way Around the Lake", rgb(0.76, 0.31, 0.20)), ("Ferry timetable", rgb(0.25, 0.62, 0.62)),
+            ("Trail map: North Shore", rgb(0.90, 0.68, 0.25)), ("Weather this weekend", rgb(0.35, 0.55, 0.92))]
+        for (i, tab) in tabs.enumerated() {
+            let row = CGRect(x: 8, y: 40 + CGFloat(i) * 30, width: r.width - 16, height: 26)
+            if i == 0 { box(row, rgb(1, 1, 1, 0.13), radius: 6) }
+            box(CGRect(x: row.minX + 8, y: row.minY + 8, width: 10, height: 10), tab.1, radius: 2.5)
+            text(tab.0, .systemFont(ofSize: 9.5, weight: i == 0 ? .medium : .regular), rgb(1, 1, 1, i == 0 ? 0.95 : 0.6),
+                 in: CGRect(x: row.minX + 25, y: row.minY + 7, width: row.width - 33, height: 13), truncate: true)
         }
-        ridge(height: h * 0.46, bend: 55, fill: color(0.43, 0.43, 0.57))
-        ridge(height: h * 0.21, bend: -49, fill: color(0.19, 0.25, 0.35))
-        let page = NSRect(x: w * 0.19, y: h * 0.17, width: w * 0.42, height: h * 0.68)
-        color(1, 0.98, 0.94).setFill()
-        NSBezierPath(roundedRect: page, xRadius: 7, yRadius: 7).fill()
-        let x = page.minX + 20, top = page.maxY - 23
-        for (i, fraction) in [0.50, 0.77, 0.72, 0.79, 0.43].enumerated() {
-            (i == 0 ? color(0.23, 0.25, 0.31) : color(0.76, 0.75, 0.73)).setFill()
-            let y = top - CGFloat(i) * 9 - (i == 0 ? 0 : 7)
-            NSBezierPath(roundedRect: NSRect(x: x, y: y, width: (page.width - 40) * fraction, height: i == 0 ? 6 : 2), xRadius: 1, yRadius: 1).fill()
+        text("+   New Tab", .systemFont(ofSize: 9.5), rgb(1, 1, 1, 0.38), in: CGRect(x: 17, y: 169, width: 110, height: 13))
+    }
+    static func bar(_ r: CGRect) {
+        box(r, rgb(0.165, 0.165, 0.175))
+        box(CGRect(x: 0, y: r.maxY - 0.5, width: r.width, height: 0.5), rgb(0, 0, 0, 0.5))
+        text("‹   ›", .systemFont(ofSize: 15, weight: .medium), rgb(1, 1, 1, 0.42), in: CGRect(x: 16, y: 3, width: 60, height: 20))
+        let field = CGRect(x: r.midX - 130, y: 5, width: 260, height: 18)
+        box(field, rgb(1, 1, 1, 0.10), radius: 6)
+        text("fieldnotes.example", .systemFont(ofSize: 9), rgb(1, 1, 1, 0.8),
+             in: CGRect(x: field.minX, y: field.minY + 3, width: field.width, height: 12), align: .center)
+    }
+    static func pointer(_ r: CGRect) {
+        let arrow = NSBezierPath()
+        let points: [(CGFloat, CGFloat)] = [(2, 2), (2, 18), (6, 14.2), (9, 21), (11.6, 19.9), (8.7, 13.3), (14, 13.3)]
+        arrow.move(to: CGPoint(x: points[0].0, y: points[0].1))
+        for point in points.dropFirst() { arrow.line(to: CGPoint(x: point.0, y: point.1)) }
+        arrow.close()
+        arrow.lineJoinStyle = .round
+        arrow.lineWidth = 2.4
+        NSColor.white.setStroke(); arrow.stroke()
+        NSColor.black.setFill(); arrow.fill()
+    }
+}
+
+// The welcome artwork is the demo: a Safari page whose tab column slides in from
+// the left edge and whose address bar drops from the top, using the app's own
+// 0.18s smoothstep. It animates only while it is on screen.
+private final class WelcomeHero: NSView {
+    static let design = CGSize(width: 560, height: 250)
+    private let stage = CALayer(), shadowLayer = CALayer(), frameLayer = CALayer(), content = CALayer()
+    private let page = CALayer(), column = CALayer(), bar = CALayer(), pointer = CALayer()
+    private let leftGlow = CALayer(), topGlow = CALayer()
+    private var renderedScale: CGFloat = 0
+    private var animating = false
+    private let rest = CGPoint(x: 330, y: 150)
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        let size = Self.design, full = CGRect(origin: .zero, size: size)
+        let dark = HeroArt.rgb(0.11, 0.11, 0.118).cgColor
+        stage.anchorPoint = .zero
+        stage.bounds = full
+        shadowLayer.frame = full
+        shadowLayer.backgroundColor = dark
+        shadowLayer.cornerRadius = 12
+        shadowLayer.shadowColor = NSColor.black.cgColor
+        shadowLayer.shadowOpacity = 0.3
+        shadowLayer.shadowRadius = 18
+        shadowLayer.shadowOffset = .zero
+        frameLayer.frame = full
+        frameLayer.backgroundColor = dark
+        frameLayer.cornerRadius = 12
+        frameLayer.cornerCurve = .continuous
+        frameLayer.masksToBounds = true
+        frameLayer.borderWidth = 0.5
+        frameLayer.borderColor = NSColor.black.withAlphaComponent(0.35).cgColor
+        content.anchorPoint = .zero
+        content.bounds = full
+        page.frame = full
+        column.frame = CGRect(x: -150, y: -28, width: 150, height: size.height + 28)
+        bar.frame = CGRect(x: 0, y: -28, width: size.width, height: 28)
+        leftGlow.frame = CGRect(x: 0, y: 0, width: 2, height: size.height)
+        topGlow.frame = CGRect(x: 0, y: 0, width: size.width, height: 2)
+        for glow in [leftGlow, topGlow] {
+            glow.shadowOpacity = 0.9
+            glow.shadowRadius = 6
+            glow.shadowOffset = .zero
+            glow.isHidden = true
         }
+        pointer.bounds = CGRect(x: 0, y: 0, width: 16, height: 23)
+        pointer.anchorPoint = CGPoint(x: 2.0 / 16, y: 2.0 / 23)
+        pointer.position = rest
+        pointer.shadowOpacity = 0.3
+        pointer.shadowRadius = 1.5
+        pointer.shadowOffset = .zero
+        for piece in [page, column, bar] { content.addSublayer(piece) }
+        for piece in [content, leftGlow, topGlow] { frameLayer.addSublayer(piece) }
+        for piece in [shadowLayer, frameLayer, pointer] { stage.addSublayer(piece) }
+        layer?.addSublayer(stage)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+        setAccessibilityLabel("Safari showing only a page. Tabs slide in from the left edge and the address bar from the top.")
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refresh),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+    }
+    required init?(coder: NSCoder) { return nil }
+
+    override func layout() {
+        super.layout()
+        let scale = min(bounds.width / Self.design.width, bounds.height / Self.design.height)
+        guard scale > 0 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        stage.position = CGPoint(x: (bounds.width - Self.design.width * scale) / 2, y: 0)
+        stage.setAffineTransform(CGAffineTransform(scaleX: scale, y: scale))
+        // Render above the largest layout scale (720 / 560) so text stays sharp.
+        let pixels = (window?.backingScaleFactor ?? 2) * 1.3
+        if pixels != renderedScale {
+            renderedScale = pixels
+            page.contents = HeroArt.image(page.bounds.size, scale: pixels, HeroArt.page)
+            column.contents = HeroArt.image(column.bounds.size, scale: pixels, HeroArt.column)
+            bar.contents = HeroArt.image(bar.bounds.size, scale: pixels, HeroArt.bar)
+            pointer.contents = HeroArt.image(pointer.bounds.size, scale: pixels, HeroArt.pointer)
+        }
+        CATransaction.commit()
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(refresh),
+                name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        }
+        needsLayout = true
+        refresh()
+    }
+    override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); needsLayout = true }
+    override func viewDidHide() { super.viewDidHide(); refresh() }
+    override func viewDidUnhide() { super.viewDidUnhide(); refresh() }
+
+    @objc private func refresh() {
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let visible = window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor
+        let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB)?.cgColor ?? NSColor.systemBlue.cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        // Reduce Motion: one still frame with both panels half revealed.
+        content.position = reduce ? CGPoint(x: 75, y: 14) : .zero
+        pointer.opacity = reduce ? 0 : 1
+        for glow in [leftGlow, topGlow] {
+            glow.backgroundColor = accent
+            glow.shadowColor = accent
+            glow.isHidden = !reduce
+        }
+        CATransaction.commit()
+        let run = visible && !reduce
+        guard run != animating else { return }
+        animating = run
+        for piece in [content, pointer] { piece.removeAllAnimations() }
+        guard run else { return }
+        func at(_ x: CGFloat, _ y: CGFloat) -> NSValue { NSValue(point: NSPoint(x: x, y: y)) }
+        func loop(_ keyPath: String, _ keys: [(TimeInterval, Any)], _ timing: (Int) -> CAMediaTimingFunction) -> CAKeyframeAnimation {
+            let animation = CAKeyframeAnimation(keyPath: keyPath)
+            animation.values = keys.map { $0.1 }
+            animation.keyTimes = keys.map { NSNumber(value: $0.0 / 6) }
+            animation.timingFunctions = (0..<keys.count - 1).map(timing)
+            animation.duration = 6
+            animation.repeatCount = .infinity
+            animation.isRemovedOnCompletion = false
+            return animation
+        }
+        // RevealSlide's smoothstep, 3t² − 2t³, as a Bézier with linear time.
+        let smooth = CAMediaTimingFunction(controlPoints: 1.0 / 3, 0, 2.0 / 3, 1)
+        let linear = CAMediaTimingFunction(name: .linear), ease = CAMediaTimingFunction(name: .easeInEaseOut)
+        content.add(loop("position", [
+            (0, at(0, 0)), (1.05, at(0, 0)), (1.23, at(150, 0)), (2.35, at(150, 0)), (2.53, at(0, 0)),
+            (3.45, at(0, 0)), (3.63, at(0, 28)), (4.35, at(0, 28)), (4.53, at(0, 0)), (6, at(0, 0))
+        ]) { [1, 3, 5, 7].contains($0) ? smooth : linear }, forKey: "demo")
+        pointer.add(loop("position", [
+            (0, at(rest.x, rest.y)), (0.9, at(4, 118)), (1.3, at(4, 118)), (1.9, at(62, 74)), (2.15, at(62, 74)),
+            (2.6, at(300, 140)), (2.75, at(300, 140)), (3.3, at(300, 3)), (3.7, at(300, 3)), (4.0, at(286, 14)),
+            (4.2, at(286, 14)), (4.6, at(372, 168)), (4.9, at(372, 168)), (6, at(rest.x, rest.y))
+        ]) { _ in ease }, forKey: "demo")
+        pointer.add(loop("opacity", [(0, 0), (0.25, 1), (4.6, 1), (4.9, 0), (6, 0)]) { _ in linear }, forKey: "fade")
+    }
+}
+
+// An accent-filled default button. A standard push button draws grey in this
+// non-activating panel whenever the panel is not key.
+final class PrimaryButton: NSButton {
+    override var title: String { didSet { invalidateIntrinsicContentSize(); needsDisplay = true } }
+    override var isEnabled: Bool { didSet { needsDisplay = true } }
+    private var label: NSAttributedString {
+        NSAttributedString(string: title, attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.white])
+    }
+    override var intrinsicContentSize: NSSize { NSSize(width: ceil(label.size().width) + 48, height: 34) }
+    override func draw(_ dirtyRect: NSRect) {
+        let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue
+        let fill = isHighlighted ? (accent.blended(withFraction: 0.18, of: .black) ?? accent) : accent
+        fill.withAlphaComponent(isEnabled ? 1 : 0.4).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9).fill()
+        let size = label.size()
+        label.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
     }
 }
 
@@ -756,8 +991,10 @@ private final class WelcomeArtwork: NSView {
     var permissionTimer: Timer?
     var continueAfterPermissions = false
     private var showingSetup = false
-    private let artwork = WelcomeArtwork()
-    private let headline = NSTextField(labelWithString: "A little more room to focus.")
+    private let artwork = WelcomeHero()
+    private let welcomeTitle = "Safari, with nothing in the way."
+    private lazy var headline = NSTextField(labelWithString: welcomeTitle)
+    private let footnote = NSTextField(labelWithString: "Setup asks for access to show and move your Safari window.")
     var permissionRequestRunning = false
     var installed: Bool {
         let path = Bundle.main.bundleURL.resolvingSymlinksInPath().path
@@ -769,7 +1006,7 @@ private final class WelcomeArtwork: NSView {
     private let enableItem = NSMenuItem()
     private let autoItem = NSMenuItem()
     private var automatic: Bool { UserDefaults.standard.object(forKey: "AutoPinSafari") as? Bool ?? true }
-    private let blurb = NSTextField(wrappingLabelWithString: "Keep the page in view. Move to the left for your tabs or to the top for the address bar. When you move away, it’s just you and the page.")
+    private let blurb = NSTextField(wrappingLabelWithString: "Tabs wait at the left edge. The address bar waits at the top.")
     private var windowReady = false
     private func initialFrame() -> CGRect {
         let saved = UserDefaults.standard.string(forKey: "PinnedViewerFrame").map(NSRectFromString)
@@ -789,7 +1026,7 @@ private final class WelcomeArtwork: NSView {
     var resizeTask: Task<Void, Never>?
     var signalSources: [DispatchSourceSignal] = []
     let status = NSTextField(wrappingLabelWithString: "")
-    let startButton = NSButton(title: "Open in Minimalism", target: nil, action: nil)
+    let startButton = PrimaryButton(title: "Open in Minimalism", target: nil, action: nil)
     let stopButton = NSButton(title: "Restore Safari", target: nil, action: nil)
     let canvas = SafariView()
     var displayCapture: SidebarDisplayCapture?
@@ -915,8 +1152,7 @@ private final class WelcomeArtwork: NSView {
         dragHint.font = .systemFont(ofSize: 11)
         dragHint.textColor = .secondaryLabelColor
         dragHelp = NSStackView(views: [icon, dragHint])
-        startButton.bezelStyle = .rounded
-        startButton.controlSize = .large
+        startButton.isBordered = false
         startButton.keyEquivalent = "\r"
 
         status.stringValue = "Open a Safari window to get started."
@@ -924,17 +1160,24 @@ private final class WelcomeArtwork: NSView {
         status.alignment = .center
         status.textColor = .secondaryLabelColor
         blurb.alignment = .center
-        blurb.preferredMaxLayoutWidth = 440
-        headline.font = .systemFont(ofSize: 34, weight: .semibold)
-        blurb.font = .systemFont(ofSize: 15)
+        blurb.preferredMaxLayoutWidth = 480
+        headline.font = .systemFont(ofSize: 30, weight: .semibold)
+        blurb.font = .systemFont(ofSize: 14)
         blurb.textColor = .secondaryLabelColor
-        startButton.bezelColor = .controlAccentColor
-        controls = NSStackView(views: [artwork, headline, blurb, permissionRows, dragHelp, status, startButton])
+        footnote.font = .systemFont(ofSize: 11)
+        footnote.textColor = .tertiaryLabelColor
+        footnote.lineBreakMode = .byTruncatingTail
+        footnote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        controls = NSStackView(views: [artwork, headline, blurb, permissionRows, dragHelp, status, startButton, footnote])
         controls.orientation = .vertical
         controls.alignment = .centerX
         controls.spacing = 12
-        controls.setCustomSpacing(20, after: artwork)
+        controls.setCustomSpacing(24, after: artwork)
+        controls.setCustomSpacing(8, after: headline)
         controls.setCustomSpacing(20, after: blurb)
+        // Layer-backed without clipping: the hero shadow spills and setup can cross-fade.
+        controls.wantsLayer = true
+        controls.layer?.masksToBounds = false
         // The viewer has a black canvas even when macOS uses its light appearance.
         let sidebarAppearance = NSAppearance(named: .darkAqua)
         tabsScroll.appearance = sidebarAppearance
@@ -972,12 +1215,27 @@ private final class WelcomeArtwork: NSView {
             content.addSubview(view)
         }
         canvasBottom = canvas.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+        // The hero is as wide as the window allows up to 720pt, and yields height
+        // first so the headline, action and footnote always fit at 640×440.
+        func preferred(_ constraint: NSLayoutConstraint, _ priority: NSLayoutConstraint.Priority) -> NSLayoutConstraint {
+            constraint.priority = priority
+            return constraint
+        }
         NSLayoutConstraint.activate([
             controls.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             controls.centerYAnchor.constraint(equalTo: content.centerYAnchor),
-            controls.widthAnchor.constraint(equalToConstant: 520),
-            permissionRows.widthAnchor.constraint(equalTo: controls.widthAnchor),
-            status.widthAnchor.constraint(equalTo: controls.widthAnchor),
+            preferred(controls.widthAnchor.constraint(equalToConstant: 720), .defaultLow),
+            controls.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
+            controls.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor, constant: -80),
+            artwork.widthAnchor.constraint(equalTo: artwork.heightAnchor, multiplier: 2.24),
+            artwork.heightAnchor.constraint(lessThanOrEqualTo: content.heightAnchor, constant: -214),
+            artwork.widthAnchor.constraint(lessThanOrEqualTo: controls.widthAnchor),
+            preferred(artwork.widthAnchor.constraint(equalTo: controls.widthAnchor), .defaultHigh),
+            permissionRows.widthAnchor.constraint(lessThanOrEqualTo: controls.widthAnchor),
+            preferred(permissionRows.widthAnchor.constraint(equalToConstant: 520), .defaultHigh),
+            status.widthAnchor.constraint(lessThanOrEqualTo: controls.widthAnchor),
+            preferred(status.widthAnchor.constraint(equalToConstant: 520), .defaultHigh),
+            footnote.widthAnchor.constraint(lessThanOrEqualTo: controls.widthAnchor),
             canvas.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             canvas.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             canvas.topAnchor.constraint(equalTo: content.topAnchor),
@@ -1045,16 +1303,26 @@ private final class WelcomeArtwork: NSView {
         diagnostic("PASS automatic launch and menu off/on in one window at \(NSStringFromRect(original))")
     }
     @objc func beginBrowsing() {
+        // The hero gives way to setup in place; the window keeps its size.
+        if !showingSetup, window.isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.22
+            controls.layer?.add(fade, forKey: "setup")
+        }
         showingSetup = true
         continueAfterPermissions = installed && !CommandLine.arguments.contains("--self-test-onboarding")
         updatePermissionControls()
     }
 
     func updatePermissionControls() {
-        guard screenPermission != nil else { return }
+        guard screenPermission != nil, controls != nil else { return }
         artwork.isHidden = showingSetup
-        headline.stringValue = showingSetup ? "Set up Minimalism" : "A little more room to focus."
+        headline.stringValue = showingSetup ? "Set up Minimalism" : welcomeTitle
+        controls.setCustomSpacing(showingSetup ? 20 : 8, after: headline)
         blurb.isHidden = showingSetup
+        // Only promise the permission step to people who will actually see it.
+        footnote.isHidden = showingSetup || (CGPreflightScreenCaptureAccess() && AXIsProcessTrusted())
         startButton.title = showingSetup ? "Open in Minimalism" : "Get Started"
         if !showingSetup {
             permissionRows.isHidden = true
