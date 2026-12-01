@@ -34,7 +34,7 @@ That's it. The agent clones the repo, checks BetterTouchTool, runs the installer
    ```
 3. Rest your pointer on the left side of a Finder window. The sidebar should pop out.
 
-Safari switches between Compact and Vertical layouts automatically. More detail, and how to remove it again, is under
+Safari switches between Separate and Vertical layouts automatically. More detail, and how to remove it again, is under
 [Install](#install).
 
 | Pointer elsewhere | Pointer on the window's left side |
@@ -42,7 +42,7 @@ Safari switches between Compact and Vertical layouts automatically. More detail,
 | ![Safari with the vertical tab column collapsed to icons](docs/safari-collapsed.png) | ![Safari with the tab column expanded](docs/safari-expanded.png) |
 | ![Claude with its sidebar hidden](docs/claude-collapsed.png) | ![Claude with its sidebar shown](docs/claude-expanded.png) |
 
-These Safari images show the earlier icon-strip behaviour; Safari now returns to Compact layout when you move away.
+These Safari images show the earlier icon-strip behaviour; Safari now returns to Separate layout when you move away.
 Safari on top, the Claude desktop app below. (The blurry bits are my tabs and chats. Nothing to see there.)
 
 ## Apps it covers
@@ -51,7 +51,7 @@ The ones I live in. Adding your own takes about a minute (see below).
 
 | App | When the pointer rests on the window's left side | When it moves away |
 |---|---|---|
-| **Safari** | Switches to Vertical layout with expanded tab titles; each tab shows as you sweep over it | Switches directly to Compact layout, with no vertical tab strip. New windows start Compact |
+| **Safari** | Switches to Vertical layout with expanded tab titles; each tab shows as you sweep over it | Switches directly to Separate layout, with no vertical tab strip. New windows start Separate |
 | **Finder** | The sidebar (Favourites, Locations, Tags) appears | It hides |
 | **Notes** | The folder list appears | It hides |
 | **Mail** | The mailbox list appears | It hides |
@@ -62,8 +62,8 @@ The ones I live in. Adding your own takes about a minute (see below).
 | **Claude** (desktop app) | The conversation sidebar appears | It hides |
 | **Codex** (desktop app) | The project / chat sidebar appears | It hides |
 
-**Safari gets special treatment.** It normally stays in Compact layout, with no vertical tab column.
-Hover at the window's left edge to switch to Vertical layout with expanded tab titles; move away to return to Compact.
+**Safari gets special treatment.** It normally stays in Separate layout, with no vertical tab column.
+Hover at the window's left edge to switch to Vertical layout with expanded tab titles; move away to return to Separate.
 The last expanded column width is remembered.
 
 Every other app simply gets its own "toggle sidebar" keyboard shortcut, once on the way in and once on the way out
@@ -83,7 +83,7 @@ git clone https://github.com/tetrisgm/toggle-sidebar && cd toggle-sidebar && ./i
 
 `install.sh` adds the named triggers to BetterTouchTool, builds the helper into `~/bin`, installs it as a login job,
 copies the app list to `~/.config/edge-sidebar.json` (kept if you already have one) and runs a self-check.
-Safari starts in Compact layout; hovering switches it to Vertical automatically.
+Safari starts in Separate layout; hovering switches it to Vertical automatically.
 
 It only adds triggers with this repo's own UUIDs (they start `5A1C`); nothing else in your BetterTouchTool setup is
 changed. It is safe to re-run, the helper needs no macOS permission of its own, and `./uninstall.sh` removes it all.
@@ -111,7 +111,7 @@ For the curious. You don't need any of this to use it.
 
 The BTT AppleScripts select View → Tab Layout → Vertical on entry, then set the column's accessibility
 splitter (`splitter 2 of splitter group 1`) to the saved width (`~/.config/safari-tabcol-width`, default 240).
-On exit they save the expanded width and select Compact directly, without hiding or collapsing the sidebar first.
+On exit they save the expanded width and select Separate directly, without hiding or collapsing the sidebar first.
 The AppleScripts are in `bettertouchtool/scripts/` and run with BTT's Accessibility permission.
 `safari_tabcol_toggle` switches between these same layouts. Safari's layout menu can affect multiple windows.
 
@@ -150,7 +150,7 @@ Named triggers that ship in `triggers.json`:
 
 | Named trigger | Sends | Used by |
 |---|---|---|
-| `safari_tabcol_expand` / `safari_tabcol_collapse` / `safari_tabcol_toggle` | AppleScript (Compact / Vertical layout and column width) | Safari |
+| `safari_tabcol_expand` / `safari_tabcol_collapse` / `safari_tabcol_toggle` | AppleScript (Separate / Vertical layout and column width) | Safari |
 | `sidebar_opt_cmd_s` | Opt+Cmd+S | Finder, Notes |
 | `sidebar_ctrl_cmd_s` | Ctrl+Cmd+S | Mail, Music, TV, Preview, Reminders, Calendar |
 | `sidebar_cmd_b` | Cmd+B | Claude |
