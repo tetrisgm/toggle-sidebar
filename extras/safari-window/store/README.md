@@ -4,6 +4,8 @@ Open `Minimalism for Safari/Minimalism for Safari.xcodeproj` in Xcode 27. The ma
 
 This target is independent of the direct-download viewer. It has no virtual display, capture stream, input forwarding or Accessibility permission. It offers manual, per-tab compact windows. On HTTP and HTTPS pages with website access, moving to the left edge reveals tabs in the compact window. The top edge reveals back, forward, reload, an editable website address, and a control to return to the regular Safari window. Safari controls extension access on built-in pages. New focused single-tab Safari windows automatically enter compact mode. Turn this off in the extension settings to use the toolbar action manually.
 
+Safari 26 lacks live-tab transfer. On that version the toolbar opens an address form for starting a fresh compact window. Existing Safari windows stay in place.
+
 ## Verification and distribution
 
 Run `node tests/window-routing.cjs` from this folder to exercise tab identity and restore routing with simulated Safari APIs. For a real Safari check, open the signed host, open Safari Settings from the host and enable the extension for a test profile. Use a disposable tab containing an unfinished form. Toggle compact mode and back, check the form contents and repeat with the original window closed.

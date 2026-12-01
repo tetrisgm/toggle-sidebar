@@ -77,6 +77,10 @@ browser.windows.onRemoved.addListener(id => {
 });
 async function toggleTab(tab) {
     if (!Number.isInteger(tab.id) || pending.has(tab.id)) return;
+    if (typeof browser.tabs.move !== "function") {
+        await browser.runtime.openOptionsPage();
+        return;
+    }
     pending.add(tab.id);
     try {
         await toggleWindow(tab);

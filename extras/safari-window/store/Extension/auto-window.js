@@ -1,6 +1,7 @@
 // Only a new normal window can enter this path. Safari can publish its tabs after
 // the window event, so re-read its membership once the initial events settle.
 browser.windows.onCreated.addListener(win => {
+    if (typeof browser.tabs.move !== "function") return;
     if (win.type !== "normal" || creatingRegular || restoredWindows.has(win.id)) return;
     setTimeout(async () => {
         try {
