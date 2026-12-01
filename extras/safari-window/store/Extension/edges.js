@@ -10,8 +10,8 @@
         hide();
         activeEdge = edge;
         const ticket = generation;
-        const tabs = await send("list").catch(() => null);
-        if (ticket !== generation || !Array.isArray(tabs)) return;
+        const controls = await send(edge === "left" ? "list" : "top").catch(() => null);
+        if (ticket !== generation || !controls) return;
         host = document.createElement("div");
         host.style.cssText = "all:initial!important;position:fixed!important;z-index:2147483647!important;top:0!important;left:0!important;";
         const root = host.attachShadow({ mode: "closed" });
@@ -39,7 +39,7 @@
             return b;
         }
         if (edge === "left") {
-            for (const tab of tabs) {
+            for (const tab of controls) {
                 const b = button(tab.title, Array.from(tab.title)[0], () => send("select", tab.id));
                 b.setAttribute("aria-current", String(tab.active));
                 b.onauxclick = event => {
@@ -85,7 +85,11 @@
             };
             form.append(input);
             nav.append(form);
-            button("Return to Safari window", "Return to Safari", () => send("restore"));
+            if (controls.canTransfer) {
+                button("Return to Safari window", "Return to Safari", () => send("restore"));
+            } else {
+                button("Open a copy in a regular Safari window", "Open a copy in Safari", () => send("open-copy"));
+            }
         }
         root.append(style, nav);
         document.documentElement.append(host);

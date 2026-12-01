@@ -15,6 +15,15 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
     const windowId = sender.tab.windowId;
     const key = "source-" + windowId;
     if ((await browser.storage.session.get(key))[key] == null) return;
+    const canTransfer = typeof browser.tabs.move === "function";
+    if (message.action === "top") return { canTransfer };
+    if (message.action === "open-copy" && !canTransfer) {
+        const url = new URL(sender.url);
+        if (url.protocol === "https:" || url.protocol === "http:") {
+            await browser.windows.create({ type: "normal", url: url.href, incognito: sender.tab.incognito });
+        }
+        return;
+    }
     const tabs = await browser.tabs.query({ windowId });
     const target = tabs.find(tab => tab.id === message.id);
     switch (message.action) {
