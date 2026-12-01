@@ -205,7 +205,10 @@ struct TabSnapshot {
 
     private var displayedTitles: [String] = []
     private var scrub = TabScrub()
-    private var pendingHover: (index: Int, since: TimeInterval)?
+    private var pendingHover: Int?
+    private var lastRowMovement = -Double.infinity
+    private var lastHoverSelection = -Double.infinity
+    var isScrubbing: Bool { CACurrentMediaTime() - lastRowMovement < 0.2 }
     func trackPointer(_ point: NSPoint?, in canvas: NSView) {
         guard let point else { scrub = TabScrub(); pendingHover = nil; return }
         let local = convert(point, from: canvas)
@@ -213,10 +216,18 @@ struct TabSnapshot {
         let moved = scrub.moved(to: point.y, row: row?.tag)
         guard let row, row.tag > 0, local.x < row.frame.maxX - 24 else { pendingHover = nil; return }
         let now = CACurrentMediaTime()
-        if moved { pendingHover = (row.tag, now) }
-        guard let pendingHover else { return }
-        guard pendingHover.index == row.tag else { self.pendingHover = nil; return }
-        if now - pendingHover.since >= 0.055 { selectTab(row) }
+        if moved {
+            lastRowMovement = now
+            pendingHover = row.tag
+            return
+        }
+        guard pendingHover == row.tag else { pendingHover = nil; return }
+        // A settled row can switch on the next refresh. Bound repeated switches
+        // during a sweep so Safari can finish drawing the most recent request.
+        if now - lastHoverSelection >= 0.06 {
+            lastHoverSelection = now
+            selectTab(row)
+        }
     }
 
     private var displayedURLs: [String] = []

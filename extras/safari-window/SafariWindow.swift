@@ -711,7 +711,7 @@ final class SafariView: NSView {
     private let enableItem = NSMenuItem()
     private let autoItem = NSMenuItem()
     private var automatic: Bool { UserDefaults.standard.object(forKey: "AutoPinSafari") as? Bool ?? true }
-    private let blurb = NSTextField(wrappingLabelWithString: "Safari runs full screen on a temporary display inside this window. Only the page stays visible. Move to the top for the address bar or to the left for tabs.")
+    private let blurb = NSTextField(wrappingLabelWithString: "Browse with just the page in a resizable window. Move to the top for the address bar or to the left for tabs. Minimalism uses a temporary display behind the scenes and restores your Safari window when you’re done.")
     private var windowReady = false
     private func initialFrame() -> CGRect {
         let saved = UserDefaults.standard.string(forKey: "PinnedViewerFrame").map(NSRectFromString)
@@ -731,7 +731,7 @@ final class SafariView: NSView {
     var resizeTask: Task<Void, Never>?
     var signalSources: [DispatchSourceSignal] = []
     let status = NSTextField(wrappingLabelWithString: "")
-    let startButton = NSButton(title: "Make Safari Full Screen", target: nil, action: nil)
+    let startButton = NSButton(title: "Open in Minimalism", target: nil, action: nil)
     let stopButton = NSButton(title: "Restore Safari", target: nil, action: nil)
     let canvas = SafariView()
     var displayCapture: SidebarDisplayCapture?
@@ -756,6 +756,7 @@ final class SafariView: NSView {
     var wakeTask: Task<Void, Never>?
     var displaysAsleep = false
     var heartbeat: Timer?
+    private var deferredHoverHeartbeat = false
     var pointerDisplayLink: CADisplayLink?
     let tabPreview = TabPreview()
     let expandedTabs = TabPreview()
@@ -928,7 +929,7 @@ final class SafariView: NSView {
         itemMenu.autoenablesItems = false
         let show = itemMenu.addItem(withTitle: "Show Minimalism for Safari", action: #selector(showViewer), keyEquivalent: "")
         show.target = self
-        enableItem.title = "Enable Full Screen Safari"
+        enableItem.title = "Use Minimal Window"
         enableItem.target = self; enableItem.action = #selector(toggleViewer)
         itemMenu.addItem(enableItem)
         autoItem.title = "Enable on Launch"
@@ -1068,7 +1069,7 @@ final class SafariView: NSView {
             let version = ProcessInfo.processInfo.operatingSystemVersion
             let splitSettings = version.majorVersion > 27 || (version.majorVersion == 27 && version.minorVersion >= 3)
             let pane = splitSettings ? "System & App Protection Override" : "Accessibility"
-            status.stringValue = "In \(pane), select Minimalism for Safari and allow it to control Safari. Then return and click Make Safari Full Screen."
+            status.stringValue = "In \(pane), select Minimalism for Safari and allow it to control Safari. Then return and click Open in Minimalism."
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                 if !NSWorkspace.shared.open(url) {
                     status.stringValue = "Open System Settings → Privacy & Security → \(pane) and select Minimalism for Safari."
@@ -1598,6 +1599,11 @@ final class SafariView: NSView {
                     RestorePinnedSpace(id, display.displayID)
                 }
                 self.promoteCaptureIfNeeded()
+                if self.leftSlide.target > 0 && self.expandedTabs.isScrubbing && !self.deferredHoverHeartbeat {
+                    self.deferredHoverHeartbeat = true
+                    return
+                }
+                self.deferredHoverHeartbeat = false
                 self.canvas.refreshInputWindow()
                 if self.active {
                     if let id = self.canvas.targetWindowID, self.leftSlide.target > 0 || self.cachedTabs == nil { self.refreshTabs(id) }
@@ -2214,7 +2220,7 @@ final class SafariView: NSView {
             } else {
                 point = viewerHit && canvas.imageRect.contains(local) ? canvas.mapped(local) : nil
             }
-            canvas.updateHoverCursor(at: point)
+            canvas.updateHoverCursor(at: overOpenList ? nil : point)
             let hoverPoint = viewerHit && canvas.bounds.contains(local) ? CGPoint(x: hover.bounds.minX + local.x, y: hover.bounds.midY) : point
             hover.tick(hoverPoint, nearTop: nearTop, editing: canvas.addressEditing)
             if canvas.panelWidth > 0 {

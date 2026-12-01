@@ -23,7 +23,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleGetInfoString</key>
-	<string>View Safari full screen on a temporary display inside a desktop window. Only the page stays visible until you reveal the tabs or address bar.</string>
+	<string>Browse with just the page in a resizable Safari viewer. Reveal the tabs or address bar at the window edges.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSAppleEventsUsageDescription</key>
