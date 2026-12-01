@@ -81,18 +81,23 @@ void RevealSpaceForWindow(CGWindowID window) {
     RevealWindowSpace(window, nil);
 }
 
-void RestorePinnedSpace(CGWindowID window, CGDirectDisplayID displayID) {
+BOOL RestorePinnedSpace(CGWindowID window, CGDirectDisplayID displayID) {
     NSArray *rows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, window));
     NSDictionary *info = rows.firstObject;
     CGRect frame;
-    if (!info || [info[(NSString *)kCGWindowIsOnscreen] boolValue] ||
-        !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(NSString *)kCGWindowBounds], &frame) ||
-        !CGRectEqualToRect(frame, CGDisplayBounds(displayID))) return;
+    if (!info || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(NSString *)kCGWindowBounds], &frame)) return NO;
+    CGRect screen = CGDisplayBounds(displayID);
+    if ([info[(NSString *)kCGWindowIsOnscreen] boolValue]) {
+        return CGRectContainsPoint(screen, CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame))) &&
+               !CGRectContainsRect(CGRectInset(frame, -4, -4), screen);
+    }
+    if (!CGRectEqualToRect(frame, screen)) return NO;
     CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(displayID);
-    if (!uuid) return;
+    if (!uuid) return NO;
     NSString *identifier = CFBridgingRelease(CFUUIDCreateString(NULL, uuid));
     CFRelease(uuid);
     if (identifier) RevealWindowSpace(window, identifier);
+    return NO;
 }
 
 #import <dlfcn.h>

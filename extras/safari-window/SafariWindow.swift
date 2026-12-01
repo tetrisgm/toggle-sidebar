@@ -1050,6 +1050,7 @@ final class PrimaryButton: NSButton {
     var active = false
     var wakeTask: Task<Void, Never>?
     var displaysAsleep = false
+    private var undersizedSamples = 0
     var heartbeat: Timer?
     private var deferredHoverHeartbeat = false
     var pointerDisplayLink: CADisplayLink?
@@ -1953,7 +1954,27 @@ final class PrimaryButton: NSButton {
                 guard let self, !self.displaysAsleep, self.wakeTask == nil else { return }
                 if NSRunningApplication(processIdentifier: self.canvas.targetPID) == nil { self.stop(); return }
                 if self.active, let display = self.display, let id = self.canvas.targetWindowID {
-                    RestorePinnedSpace(id, display.displayID)
+                    let undersized = RestorePinnedSpace(id, display.displayID)
+                    if undersized && !self.busy && self.resizeTask == nil && !self.window.inLiveResize {
+                        self.undersizedSamples += 1
+                        if self.undersizedSamples == 2, let target = self.safariWindow {
+                            let bounds = CGDisplayBounds(display.displayID)
+                            // Repair only the pinned window, after the display mode has settled.
+                            if (axValue(target, "AXFullScreen") as? Bool) == false {
+                                _ = AXUIElementSetAttributeValue(target, "AXFullScreen" as CFString, kCFBooleanTrue)
+                            } else {
+                                try? axSet(target, "AXSize", sizeValue(bounds.size))
+                                try? axSet(target, "AXPosition", positionValue(bounds.origin))
+                            }
+                            diagnostic("repairing undersized pinned Safari window on virtual display")
+                        } else if self.undersizedSamples >= 8 {
+                            self.lastFailure = "Safari stopped filling the temporary display. Your Safari window has been restored."
+                            self.stop()
+                            return
+                        }
+                    } else {
+                        self.undersizedSamples = 0
+                    }
                 }
                 self.promoteCaptureIfNeeded()
                 if self.leftSlide.target > 0 && self.expandedTabs.isScrubbing && !self.deferredHoverHeartbeat {
@@ -2811,6 +2832,7 @@ final class PrimaryButton: NSButton {
         hover?.stop(); hover = nil
         reopenRefresh?.cancel(); reopenRefresh = nil
         heartbeat?.invalidate(); heartbeat = nil
+        undersizedSamples = 0
         canvas.releaseButtons(); canvas.inputEnabled = false
         displayCapture?.stop(); displayCapture = nil
         frames.onFrame = nil
