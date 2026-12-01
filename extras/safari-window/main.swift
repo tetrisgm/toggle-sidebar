@@ -71,7 +71,15 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
     check(intent.settled(CGPoint(x: 62, y: 102), at: 0.10, delay: 0.04, slop: 8), "settled jitter reveals")
     intent.reset()
     check(!intent.settled(CGPoint(x: 62, y: 102), at: 1, delay: 0.04, slop: 8), "leaving resets dwell")
+    var scrub = TabScrub()
+    check(!scrub.moved(to: 50, row: 1), "opening over first row selects it")
+    check(!scrub.moved(to: 50, row: 2), "stationary layout change selects a row")
+    check(!scrub.moved(to: 52, row: 1), "pointer jitter selects first tab")
+    check(scrub.moved(to: 78, row: 2), "vertical movement failed to select next tab")
+    check(!scrub.moved(to: 84, row: 2), "same row selected twice")
+    check(scrub.moved(to: 50, row: 1), "intentional return failed to select first tab")
     if failed { exit(1) }
+    print("PASS: reveal preserves selection and deliberate row changes scrub once")
     print("PASS: viewer hover intent: entry, fast pass, settled jitter and leave")
 } else if CommandLine.arguments.contains("--self-test-display") {
     setbuf(stdout, nil)

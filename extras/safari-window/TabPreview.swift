@@ -2,15 +2,22 @@ import Cocoa
 import CryptoKit
 import SQLite3
 
-// An overlay on the viewer canvas. Its size never participates in Safari's layout.
-private final class TabRow: NSButton {
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach { removeTrackingArea($0) }
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited], owner: self))
-    }
-    override func mouseEntered(with event: NSEvent) {
-        if imagePosition != .imageOnly, let action { sendAction(action, to: target) }
+// A row appearing or scrolling under a stationary pointer is not a scrub.
+struct TabScrub {
+    private var anchorY: CGFloat?
+    private var previousRow: Int?
+
+    mutating func moved(to y: CGFloat, row: Int?) -> Bool {
+        guard let anchorY else {
+            self.anchorY = y
+            previousRow = row
+            return false
+        }
+        guard abs(y - anchorY) >= 4 else { return false }
+        self.anchorY = y
+        guard let row, row != previousRow else { return false }
+        previousRow = row
+        return true
     }
 }
 
@@ -49,7 +56,7 @@ private final class TabRow: NSButton {
                     icon = NSImage(contentsOf: cache.appendingPathComponent("favicons").appendingPathComponent(name))
                 }
             }
-            let button = TabRow(image: icon ?? NSImage(systemSymbolName: "globe", accessibilityDescription: "Tab")!, target: self, action: #selector(selectTab(_:)))
+            let button = NSButton(image: icon ?? NSImage(systemSymbolName: "globe", accessibilityDescription: "Tab")!, target: self, action: #selector(selectTab(_:)))
             if expanded {
                 button.title = titles?.atIndex(i)?.stringValue ?? url
                 button.imagePosition = .imageLeading
@@ -71,6 +78,14 @@ private final class TabRow: NSButton {
             leadingAnchor.constraint(equalTo: canvas.leadingAnchor).isActive = true
             topAnchor.constraint(equalTo: canvas.topAnchor, constant: 4).isActive = true
         }
+    }
+
+    private var scrub = TabScrub()
+    func trackPointer(_ point: NSPoint?, in canvas: NSView) {
+        guard let point else { scrub = TabScrub(); return }
+        let local = convert(point, from: canvas)
+        let row = arrangedSubviews.first(where: { $0.frame.contains(local) }) as? NSButton
+        if scrub.moved(to: point.y, row: row?.tag), let row { selectTab(row) }
     }
 
     private var pinnedID: CGWindowID = 0

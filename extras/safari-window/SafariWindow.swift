@@ -1077,6 +1077,7 @@ final class SafariView: NSView {
                 canvas.panelWidth = 240
             } else {
                 canvas.panelWidth = 0
+                expandedTabs.trackPointer(nil, in: canvas)
                 tabsScroll.removeFromSuperview()
             }
         }
@@ -1481,7 +1482,8 @@ final class SafariView: NSView {
             let threshold: CGFloat = window.styleMask.contains(.titled) ? canvasBottom.constant + 110 : 52
             // Adding the title bar can temporarily change which AppKit window wins hit testing.
             // Once revealed, use the outer window geometry until the pointer leaves the bars.
-            let nearTop = distance <= threshold && (viewerHit || window.styleMask.contains(.titled))
+            let overOpenList = canvas.panelWidth > 0 && mouse.x - window.frame.minX < canvas.panelWidth
+            let nearTop = distance <= (overOpenList ? 3 : threshold) && (viewerHit || window.styleMask.contains(.titled))
             setViewerTitleBarVisible(nearTop)
             let local = canvas.convert(window.convertPoint(fromScreen: mouse), from: nil)
             let point: CGPoint?
@@ -1497,6 +1499,10 @@ final class SafariView: NSView {
             canvas.updateHoverCursor(at: point)
             let hoverPoint = viewerHit && canvas.bounds.contains(local) ? CGPoint(x: hover.bounds.minX + local.x, y: hover.bounds.midY) : point
             hover.tick(hoverPoint, nearTop: nearTop, editing: canvas.addressEditing)
+            if canvas.panelWidth > 0 {
+                let inside = viewerHit && tabsScroll.frame.contains(local)
+                expandedTabs.trackPointer(inside ? local : nil, in: canvas)
+            }
         }
     }
     private func captureConfiguration(_ bounds: CGRect) -> SCStreamConfiguration {
