@@ -42,17 +42,53 @@ struct TabScrub {
     return script?.executeAndReturnError(nil).booleanValue == true
 }
 
+struct TabSnapshot {
+    let urls: [String]
+    let titles: [String]
+    let selected: Int
+
+    // Read the pinned window with bounded Apple events; each call owns its descriptors.
+    static func read(_ id: CGWindowID) -> Self? {
+        typealias Descriptor = NSAppleEventDescriptor
+        func code(_ text: String) -> UInt32 { text.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
+        func object(_ kind: String, _ form: String, _ key: Descriptor, in container: Descriptor) -> Descriptor {
+            let record = Descriptor.record()
+            record.setDescriptor(Descriptor(typeCode: code(kind)), forKeyword: code("want"))
+            record.setDescriptor(Descriptor(enumCode: code(form)), forKeyword: code("form"))
+            record.setDescriptor(key, forKeyword: code("seld"))
+            record.setDescriptor(container, forKeyword: code("from"))
+            return record.coerce(toDescriptorType: code("obj "))!
+        }
+        func property(_ name: String, of container: Descriptor) -> Descriptor {
+            object("prop", "prop", Descriptor(typeCode: code(name)), in: container)
+        }
+        func get(_ spec: Descriptor) -> Descriptor? {
+            let event = Descriptor(eventClass: code("core"), eventID: code("getd"), targetDescriptor: Descriptor(bundleIdentifier: "com.apple.Safari"), returnID: -1, transactionID: 0)
+            event.setParam(spec, forKeyword: code("----"))
+            return try? event.sendEvent(options: [.waitForReply, .neverInteract], timeout: 0.5).paramDescriptor(forKeyword: code("----"))
+        }
+        let window = object("cwin", "ID  ", Descriptor(int32: Int32(bitPattern: id)), in: .null())
+        let all = Descriptor(descriptorType: code("abso"), data: Descriptor(enumCode: code("all ")).data)!
+        let tabs = object("bTab", "indx", all, in: window)
+        guard let urls = get(property("pURL", of: tabs)), urls.numberOfItems > 0,
+              let names = get(property("pnam", of: tabs)), names.numberOfItems == urls.numberOfItems,
+              let index = get(property("pidx", of: property("cTab", of: window))) else { return nil }
+        let indices = 1...urls.numberOfItems
+        return Self(urls: indices.map { urls.atIndex($0)?.stringValue ?? "" },
+                    titles: indices.map { names.atIndex($0)?.stringValue ?? "" }, selected: Int(index.int32Value))
+    }
+}
+
 @MainActor final class TabPreview: NSStackView {
-    func show(in canvas: NSView, windowID: CGWindowID, expanded: Bool = false) {
-        let script = NSAppleScript(source: "tell application id \"com.apple.Safari\" to tell window id \(windowID) to get {URL of every tab, name of every tab, index of current tab}")
-        var error: NSDictionary?
-        guard let result = script?.executeAndReturnError(&error), error == nil, let urls = result.atIndex(1), urls.numberOfItems > 0 else { return }
-        let titles = result.atIndex(2)
-        let newURLs = (1...urls.numberOfItems).map { urls.atIndex($0)?.stringValue ?? "" }
-        let newTitles = (1...urls.numberOfItems).map { titles?.atIndex($0)?.stringValue ?? "" }
+    var tabCount: Int { displayedURLs.count }
+    var revision = 0
+    func show(in canvas: NSView, windowID: CGWindowID, expanded: Bool = false, snapshot: TabSnapshot? = nil) {
+        revision &+= 1
+        guard let tabs = snapshot ?? TabSnapshot.read(windowID) else { return }
+        let newURLs = tabs.urls, newTitles = tabs.titles
         let capacity = max(1, Int((canvas.bounds.height - 20) / 28))
-        let first = expanded ? 1 : max(1, urls.numberOfItems - capacity + 1)
-        selectedIndex = Int(result.atIndex(3)?.int32Value ?? 0)
+        let first = expanded ? 1 : max(1, newURLs.count - capacity + 1)
+        selectedIndex = tabs.selected
         if superview === canvas, pinnedID == windowID, self.expanded == expanded,
            displayedURLs == newURLs, displayedTitles == newTitles, (arrangedSubviews.first as? NSButton)?.tag == first {
             return
@@ -75,8 +111,8 @@ struct TabScrub {
         sqlite3_prepare_v2(db, "SELECT uuid FROM page_url WHERE url = ?", -1, &query, nil)
         defer { sqlite3_finalize(query) }
 
-        for i in first...urls.numberOfItems {
-            let url = urls.atIndex(i)?.stringValue ?? ""
+        for i in first...newURLs.count {
+            let url = newURLs[i - 1]
             var icon: NSImage?
             if let query {
                 sqlite3_reset(query)
@@ -89,7 +125,7 @@ struct TabScrub {
             }
             let button = NSButton(image: icon ?? NSImage(systemSymbolName: "globe", accessibilityDescription: "Tab")!, target: self, action: #selector(selectTab(_:)))
             if expanded {
-                button.title = titles?.atIndex(i)?.stringValue ?? url
+                button.title = newTitles[i - 1]
                 button.imagePosition = .imageLeading
                 button.alignment = .left
                 button.cell?.lineBreakMode = .byTruncatingTail
@@ -101,7 +137,7 @@ struct TabScrub {
             addArrangedSubview(button)
             button.widthAnchor.constraint(equalToConstant: expanded ? 230 : 24).isActive = true
             button.heightAnchor.constraint(equalToConstant: 24).isActive = true
-            if expanded && urls.numberOfItems > 1 {
+            if expanded && newURLs.count > 1 {
                 let x = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close tab")!, target: self, action: #selector(closeRow(_:)))
                 x.tag = i
                 x.isBordered = false
@@ -111,6 +147,15 @@ struct TabScrub {
                 x.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
                 button.addSubview(x)
             }
+        }
+        if expanded {
+            let add = NSButton(title: "New Tab", image: NSImage(systemSymbolName: "plus", accessibilityDescription: nil)!, target: self, action: #selector(addTab))
+            add.imagePosition = .imageLeading
+            add.alignment = .left
+            add.isBordered = false
+            addArrangedSubview(add)
+            add.widthAnchor.constraint(equalToConstant: 230).isActive = true
+            add.heightAnchor.constraint(equalToConstant: 24).isActive = true
         }
         pinnedID = windowID
         if superview == nil {
@@ -127,7 +172,7 @@ struct TabScrub {
 
     private var selectedIndex = 0
     func scrollSelectionIntoView() {
-        guard let row = arrangedSubviews.first(where: { $0.tag == selectedIndex }) else { return }
+        guard selectedIndex > 0, let row = arrangedSubviews.first(where: { $0.tag == selectedIndex }) else { return }
         row.scrollToVisible(row.bounds)
     }
 
@@ -137,7 +182,7 @@ struct TabScrub {
         guard let point else { scrub = TabScrub(); return }
         let local = convert(point, from: canvas)
         let row = arrangedSubviews.first(where: { $0.frame.contains(local) }) as? NSButton
-        if scrub.moved(to: point.y, row: row?.tag), let row, local.x < row.frame.maxX - 24 { selectTab(row) }
+        if scrub.moved(to: point.y, row: row?.tag), let row, row.tag > 0, local.x < row.frame.maxX - 24 { selectTab(row) }
     }
 
     private var displayedURLs: [String] = []
@@ -157,6 +202,15 @@ struct TabScrub {
         return true
     }
 
+    @objc private func addTab() {
+        guard let host = superview else { return }
+        let script = NSAppleScript(source: "tell application id \"com.apple.Safari\" to tell window id \(pinnedID) to set current tab to (make new tab at end of tabs)")
+        var error: NSDictionary?
+        script?.executeAndReturnError(&error)
+        guard error == nil else { NSSound.beep(); return }
+        show(in: host, windowID: pinnedID, expanded: true)
+        scrollSelectionIntoView()
+    }
     private var pinnedID: CGWindowID = 0
     @objc private func selectTab(_ sender: NSButton) {
         let script = NSAppleScript(source: "tell application id \"com.apple.Safari\"\nset w to window id \(pinnedID)\nset current tab of w to tab \(sender.tag) of w\nend tell")

@@ -58,9 +58,11 @@ be completed for public distribution; packaging alone does not make it Gatekeepe
 5. The viewer includes native hover controls: the left edge reveals a scrollable list of Safari tabs and slides the page to the right.
    The viewer clips the right edge until the list closes. Safari stays in Separate layout. It reads Safari’s reveal zone, delay and movement tolerance from `~/.config/edge-sidebar.json`
    (current defaults: 75 px, 40 ms and 8 px). Opening the list preserves the active tab. Move vertically to another row or click a row to switch tabs.
+   Click **New Tab** below the last row to open and select a tab in the pinned window.
    Within 52 points of the top, the viewer reveals its window controls and Safari’s native tab row and address field.
    Moving below the controls or leaving the window hides both. The viewer crops the captured display and maps pointer input to the same region.
 6. **Command–Option–drag** moves the viewer. Resize using its edges; Safari’s logical viewport follows the viewer so pages reflow at normal size.
+   The viewer remembers its position and size across launches. If display reconfiguration fails, it tries to restore the last working size.
 7. **Command–period** restores Safari and the setup controls. **Command–Q** restores Safari and quits.
 
 The first normal-size Safari window in Accessibility window order is selected. Its original position

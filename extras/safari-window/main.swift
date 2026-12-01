@@ -145,7 +145,8 @@ if CommandLine.arguments.contains("--self-test-title-zoom") {
         let document = NSView(frame: canvas.bounds)
         list.show(in: document, windowID: id, expanded: true)
         document.layoutSubtreeIfNeeded()
-        let rows = list.arrangedSubviews.compactMap { $0 as? NSButton }
+        let rows = list.arrangedSubviews.compactMap { $0 as? NSButton }.filter { $0.tag > 0 }
+        require((list.arrangedSubviews.last as? NSButton)?.title == "New Tab", "missing final New Tab button")
         require(!rows.isEmpty && rows.allSatisfy { $0.frame.width == 230 && !$0.title.isEmpty }, "missing Safari tab rows")
         print("PASS: displayed titles for", rows.count, "live Safari tabs in an offscreen tab list")
     }

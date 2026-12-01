@@ -643,6 +643,9 @@ final class SafariView: NSView {
     let canvas = SafariView()
     var displayCapture: SidebarDisplayCapture?
     let frames = Frames()
+    private var promotion: Task<Void, Never>?
+    private var promotedFrames: Frames?
+    private var retryCaptureAfter: TimeInterval = 0
     var display: SidebarVirtualDisplay?
     var stream: SCStream?
     var safariWindow: AXUIElement?
@@ -663,6 +666,22 @@ final class SafariView: NSView {
     var pointerDisplayLink: CADisplayLink?
     let tabPreview = TabPreview()
     let expandedTabs = TabPreview()
+    private var tabRefreshPending = false
+    private var cachedTabs: (CGWindowID, TabSnapshot, TimeInterval)?
+    private func refreshTabs(_ id: CGWindowID) {
+        guard !tabRefreshPending else { return }
+        tabRefreshPending = true
+        let session = hover, revision = expandedTabs.revision
+        Task { @MainActor in
+            defer { tabRefreshPending = false }
+            let snapshot = await Task.detached(priority: .utility) { TabSnapshot.read(id) }.value
+            guard active, hover === session, let snapshot, revision == expandedTabs.revision else { return }
+            cachedTabs = (id, snapshot, CACurrentMediaTime())
+            if leftSlide.target > 0, let document = tabsScroll.documentView {
+                expandedTabs.show(in: document, windowID: id, expanded: true, snapshot: snapshot)
+            }
+        }
+    }
     private var reopenRefresh: Task<Void, Never>?
     let tabsScroll = NSScrollView()
     private let slidingTitle = SlidingTitleBar()
@@ -938,7 +957,78 @@ final class SafariView: NSView {
                 }
             }
             busy = false; updatePermissionControls()
+            if active, CommandLine.arguments.contains("--verify-recovery") { await verifyRecovery() }
         }
+    }
+    private var rejectNextTestResize = false
+    private func verifyRecovery() async {
+        for _ in 0..<40 {
+            if resizeTask == nil && canvas.displayBounds.size == viewportSize(captureSize) { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let original = window.frame
+        let viewport = canvas.displayBounds
+        rejectNextTestResize = true
+        window.setContentSize(NSSize(width: original.width > 800 ? original.width - 64 : original.width + 64, height: original.height))
+        await resizeTask?.value
+        guard !rejectNextTestResize, active, window.frame.size == original.size, canvas.displayBounds == viewport else {
+            diagnostic("FAIL resize rollback verification"); return
+        }
+        window.setFrame(original, display: true)
+        diagnostic("PASS rejected resize restored working dimensions with Safari pinned")
+        guard let hover, let id = canvas.targetWindowID else { return }
+        let token = UUID().uuidString
+        let html = "<!doctype html><meta name='color-scheme' content='light'><title>" + token + "</title><style>*{margin:0}header{height:96px;background:magenta}body{background:navy}</style><header></header>"
+        let url = "data:text/html;base64," + Data(html.utf8).base64EncodedString()
+        func script(_ body: String) -> NSAppleEventDescriptor? {
+            NSAppleScript(source: "tell application id \"com.apple.Safari\" to tell window id \(id)\n" + body + "\nend tell")?.executeAndReturnError(nil)
+        }
+        let previous = script("get index of current tab")?.int32Value ?? 1
+        _ = script("set current tab to (make new tab at end of tabs with properties {URL:\"\(url)\"})")
+        hover.tick(nil)
+        hover.testing = true
+        defer {
+            hover.request(false)
+            hover.testing = false
+            _ = script("repeat with t in (tabs whose name is \"\(token)\")\nclose t\nend repeat\nset current tab to tab \(previous)")
+        }
+        var baseline: [Bool: [Bool]] = [:]
+        do {
+            for phase in ["before", "after"] {
+                if phase == "after" {
+                    displaySleeping()
+                    displayAwake()
+                    await wakeTask?.value
+                    await promotion?.value
+                    guard stream != nil, displayCapture == nil, active else { throw Failure.message("primary capture unavailable") }
+                }
+                for panel in [false, true] {
+                    hover.request(panel)
+                    try await Task.sleep(nanoseconds: 650_000_000)
+                    let content = try await SCShareableContent.current
+                    guard let target = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }) else { throw Failure.message("viewer screenshot unavailable") }
+                    let config = captureConfiguration(CGRect(origin: .zero, size: window.frame.size))
+                    config.ignoreShadowsSingleWindow = true
+                    let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: target), configuration: config)
+                    // Compare a vertical section through the colored header and into the
+                    // page body. It must start in the header and cross the same boundary.
+                    let column = image.cropping(to: CGRect(x: image.width / 2, y: 0, width: 1, height: 300))!
+                    let bitmap = NSBitmapImageRep(cgImage: column)
+                    let profile = stride(from: 4, to: 300, by: 4).map { y in
+                        guard let pixel = bitmap.colorAt(x: 0, y: y)?.usingColorSpace(.sRGB) else { return false }
+                        return pixel.redComponent > 0.8 && pixel.blueComponent > 0.8 && pixel.greenComponent < 0.4
+                    }
+                    guard profile.first == true, profile.last == false,
+                          baseline[panel].map({ $0 == profile }) ?? true else {
+                        diagnostic("sample colors \([4, 24, 80, 180, 280].map { String(describing: bitmap.colorAt(x: 0, y: $0)?.usingColorSpace(.sRGB)) })")
+                        throw Failure.message("rendered header mismatch \(phase) wake, sidebar open=\(panel)")
+                    }
+                    baseline[panel] = profile
+                    diagnostic("PASS screenshot page header \(phase) wake, sidebar open=\(panel)")
+                }
+            }
+            diagnostic("PASS simulated wake delivered primary capture and preserved viewer placement: \(NSStringFromRect(window.frame))")
+        } catch { diagnostic("FAIL primary capture recovery: \(error.localizedDescription)") }
     }
     func setup() async throws {
         // Ask the capture API before moving Safari or creating any display.
@@ -1015,13 +1105,19 @@ final class SafariView: NSView {
         guard let pos = pointOf(target), let size = sizeOf(target) else {
             throw Failure.message("Safari’s window moved during setup. Try pinning again.")
         }
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        AXUIElementSetMessagingTimeout(target, 0.25)
         safariApp = app; safariWindow = target; savedPosition = pos; savedSize = size
         diagnostic("starting; original Safari frame=\(pos) \(size)")
         originalDisplays = activeDisplays()
         status.stringValue = "Creating a temporary display…"
         guard let screen = window.screen ?? NSScreen.main else { throw Failure.message("The viewer display is unavailable.") }
-        let available = screen.visibleFrame.size
-        let viewerSize = CGSize(width: min(1200, available.width), height: min(800, available.height))
+        let saved = UserDefaults.standard.string(forKey: "PinnedViewerFrame").map(NSRectFromString).flatMap { $0.width >= 640 && $0.height >= 480 ? $0 : nil }
+        let workArea = (saved.flatMap { frame in NSScreen.screens.max { a, b in
+            let left = frame.intersection(a.visibleFrame), right = frame.intersection(b.visibleFrame)
+            return left.width * left.height < right.width * right.height
+        }.flatMap { $0.visibleFrame.intersects(frame) ? $0 : nil } } ?? screen).visibleFrame
+        let viewerSize = CGSize(width: min(saved?.width ?? 1200, workArea.width), height: min(saved?.height ?? 800, workArea.height))
         let aspect = viewerSize.width / max(viewerSize.height, 1)
         let fits = size.width <= viewerSize.width && size.height <= viewerSize.height
         let minimumHeight = fits ? viewerSize.height : max(900, size.height + 120, (size.width + 80) / aspect)
@@ -1197,7 +1293,8 @@ final class SafariView: NSView {
                 tabsScroll.scrollerStyle = .overlay
                 let document = NSView(frame: tabsScroll.bounds)
                 expandedTabs.removeFromSuperview()
-                expandedTabs.show(in: document, windowID: id, expanded: true)
+                expandedTabs.show(in: document, windowID: id, expanded: true, snapshot: cachedTabs.flatMap { $0.0 == id && CACurrentMediaTime() - $0.2 < 1 ? $0.1 : nil })
+                refreshTabs(id)
                 guard expandedTabs.superview != nil else { return }
                 document.frame.size.height = max(canvas.bounds.height, expandedTabs.fittingSize.height + 4)
                 tabsScroll.documentView = document
@@ -1214,14 +1311,19 @@ final class SafariView: NSView {
             guard let self, self.leftSlide.target > 0, let document = self.tabsScroll.documentView,
                   let id = self.canvas.targetWindowID else { return }
             self.reopenRefresh?.cancel()
-            let previousCount = self.expandedTabs.arrangedSubviews.count
+            let previousCount = self.expandedTabs.tabCount
             self.reopenRefresh = Task { @MainActor [weak self, weak document] in
                 for delay: UInt64 in [16, 32, 64, 128, 256, 512] {
                     try? await Task.sleep(nanoseconds: delay * 1_000_000)
                     guard !Task.isCancelled, let self, let document, self.active, self.leftSlide.target > 0,
                           self.tabsScroll.documentView === document else { return }
-                    self.expandedTabs.show(in: document, windowID: id, expanded: true)
-                    if self.expandedTabs.arrangedSubviews.count > previousCount {
+                    let revision = self.expandedTabs.revision
+                    let snapshot = await Task.detached { TabSnapshot.read(id) }.value
+                    guard !Task.isCancelled, self.active, self.tabsScroll.documentView === document, self.leftSlide.target > 0 else { return }
+                    if revision == self.expandedTabs.revision, let snapshot {
+                        self.expandedTabs.show(in: document, windowID: id, expanded: true, snapshot: snapshot)
+                    }
+                    if self.expandedTabs.tabCount > previousCount {
                         self.expandedTabs.scrollSelectionIntoView()
                         return
                     }
@@ -1246,7 +1348,9 @@ final class SafariView: NSView {
                 for _ in 0..<6 {
                     try? await Task.sleep(nanoseconds: 80_000_000)
                     guard let self, let hover, self.active, self.hover === hover else { return }
-                    if let after = tabCount(), after > before { hover.previewNewTab(); return }
+                    let after = await Task.detached { TabSnapshot.read(id)?.urls.count }.value
+                    guard self.active, self.hover === hover else { return }
+                    if let after, after > before { hover.previewNewTab(); return }
                 }
             }
         }
@@ -1292,7 +1396,10 @@ final class SafariView: NSView {
         updateWindowCorners()
         window.contentMinSize = NSSize(width: 640, height: 480)
         window.setContentSize(bounds.size)
-        if let preview { window.setFrameTopLeftPoint(NSPoint(x: preview.frame.minX, y: preview.frame.maxY)) }
+        if let saved {
+            window.setFrameOrigin(NSPoint(x: min(max(saved.minX, workArea.minX), workArea.maxX - viewerSize.width),
+                                          y: min(max(saved.minY, workArea.minY), workArea.maxY - viewerSize.height)))
+        } else if let preview { window.setFrameTopLeftPoint(NSPoint(x: preview.frame.minX, y: preview.frame.maxY)) }
         else { window.center() }
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
         active = true; canvas.inputEnabled = true; stopButton.isEnabled = true
@@ -1338,7 +1445,7 @@ final class SafariView: NSView {
                 } else { diagnostic("FAIL sidebar dismissal crop") }
                 hover.testing = false
             }
-            if CommandLine.arguments.contains("--verify-address-session") || CommandLine.arguments.contains("--verify-tab-close") || CommandLine.arguments.contains("--verify-reopen") {
+            if CommandLine.arguments.contains("--verify-viewer-improvements") || CommandLine.arguments.contains("--verify-address-session") || CommandLine.arguments.contains("--verify-tab-close") || CommandLine.arguments.contains("--verify-reopen") {
                 do { try await verifyAddressInteraction(hover) }
                 catch { diagnostic("FAIL address integration: \(error.localizedDescription)") }
             }
@@ -1347,11 +1454,10 @@ final class SafariView: NSView {
             Task { @MainActor in
                 guard let self, !self.displaysAsleep, self.wakeTask == nil else { return }
                 if NSRunningApplication(processIdentifier: self.canvas.targetPID) == nil { self.stop(); return }
+                self.promoteCaptureIfNeeded()
                 self.canvas.refreshInputWindow()
                 if self.active {
-                    if self.leftSlide.target > 0, let document = self.tabsScroll.documentView, let id = self.canvas.targetWindowID {
-                        self.expandedTabs.show(in: document, windowID: id, expanded: true)
-                    }
+                    if let id = self.canvas.targetWindowID, self.leftSlide.target > 0 || self.cachedTabs == nil { self.refreshTabs(id) }
                     self.hover?.refreshStartPage()
                     self.refreshAddressFocus()
                     self.refreshToolbarCrop()
@@ -1401,6 +1507,21 @@ final class SafariView: NSView {
         let count = try script("return count of tabs of w").int32Value
         hover.testing = true
         defer { hover.testing = false }
+        if CommandLine.arguments.contains("--verify-viewer-improvements") {
+            hover.request(true)
+            defer { hover.request(false) }
+            guard let button = expandedTabs.arrangedSubviews.last as? NSButton, button.title == "New Tab" else {
+                throw Failure.message("Missing final New Tab button.")
+            }
+            button.performClick(nil)
+            guard try script("return count of tabs of w").int32Value == count + 1,
+                  try script("return index of current tab of w").int32Value == count + 1 else {
+                throw Failure.message("New Tab did not open at the end of the pinned window.")
+            }
+            _ = try script("close current tab of w\nset current tab of w to tab \(previous) of w")
+            diagnostic("PASS final sidebar button created and selected one tab")
+            return
+        }
         if CommandLine.arguments.contains("--verify-reopen") {
             let marker = "sidebar-reopen-" + UUID().uuidString
             let url = "data:text/html,<title>" + marker + "</title>"
@@ -1416,16 +1537,16 @@ final class SafariView: NSView {
             guard try script("return name of current tab of w").stringValue == marker else { throw Failure.message("Reopen fixture failed to load.") }
             _ = try script("close current tab of w")
             hover.request(true)
-            guard let document = tabsScroll.documentView, expandedTabs.arrangedSubviews.count == count else { throw Failure.message("Initial sidebar is stale.") }
+            guard let document = tabsScroll.documentView, expandedTabs.tabCount == count else { throw Failure.message("Initial sidebar is stale.") }
             for type in [NSEvent.EventType.keyDown, .keyUp] {
                 let key = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [.command, .shift], timestamp: CACurrentMediaTime(), windowNumber: window.windowNumber, context: nil, characters: "T", charactersIgnoringModifiers: "T", isARepeat: false, keyCode: 17)!
                 canvas.forwardKey(key)
             }
             for _ in 0..<60 {
-                if expandedTabs.arrangedSubviews.count == count + 1 { break }
+                if expandedTabs.tabCount == count + 1 { break }
                 try await Task.sleep(nanoseconds: 25_000_000)
             }
-            guard tabsScroll.documentView === document, hover.revealed, expandedTabs.arrangedSubviews.count == count + 1,
+            guard tabsScroll.documentView === document, hover.revealed, expandedTabs.tabCount == count + 1,
                   try script("return name of current tab of w").stringValue == marker else { throw Failure.message("Restored tab failed to appear in the open sidebar.") }
             diagnostic("PASS Command-Shift-T restored the disposable tab in the continuously open sidebar")
             return
@@ -1449,7 +1570,7 @@ final class SafariView: NSView {
                     let list = TabPreview()
                     list.show(in: host, windowID: id, expanded: true)
                     host.layoutSubtreeIfNeeded()
-                    guard let row = list.arrangedSubviews.last as? NSButton, row.tag == count + 1,
+                    guard let row = list.arrangedSubviews.last(where: { $0.tag > 0 }) as? NSButton, row.tag == count + 1,
                           let close = row.subviews.compactMap({ $0 as? NSButton }).first else { throw Failure.message("Missing row close control.") }
                     if mode == "left button" {
                         let point = list.convert(NSPoint(x: close.bounds.midX, y: close.bounds.midY), from: close)
@@ -1634,8 +1755,11 @@ final class SafariView: NSView {
         return nil
     }
 
+    private var cachedToolbarMenu: AXUIElement?
     func toolbarMenuItem() -> AXUIElement? {
-        safariApp.flatMap { safariMenuItem($0, menuTitle: "View", itemTitle: "Always Show Toolbar in Full Screen") }
+        if let item = cachedToolbarMenu, axValue(item, "AXEnabled") != nil { return item }
+        cachedToolbarMenu = safariApp.flatMap { safariMenuItem($0, menuTitle: "View", itemTitle: "Always Show Toolbar in Full Screen") }
+        return cachedToolbarMenu
     }
 
     func toolbarChecked(_ item: AXUIElement) -> Bool? {
@@ -1851,6 +1975,7 @@ final class SafariView: NSView {
     }
     @objc private func displaySleeping() {
         displaysAsleep = true
+        promotion?.cancel()
         wakeTask?.cancel()
         wakeTask = nil
     }
@@ -1880,6 +2005,7 @@ final class SafariView: NSView {
                 refreshToolbarCrop()
                 scheduleViewportResize()
                 wakeTask = nil
+                promoteCaptureIfNeeded()
                 diagnostic("capture reattached after interruption")
                 return
             }
@@ -1888,9 +2014,50 @@ final class SafariView: NSView {
             stop()
         }
     }
+    private func promoteCaptureIfNeeded() {
+        guard active, !displaysAsleep, !closing, !busy, resizeTask == nil, wakeTask == nil,
+              displayCapture != nil, stream == nil, promotion == nil,
+              CACurrentMediaTime() >= retryCaptureAfter, let display else { return }
+        retryCaptureAfter = CACurrentMediaTime() + 5
+        promotion = Task { @MainActor in
+            defer { promotion = nil }
+            var candidate: SCStream?
+            defer { candidate?.stopCapture { _ in } }
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                guard !Task.isCancelled, self.display === display,
+                      let screen = content.displays.first(where: { $0.displayID == display.displayID }) else { return }
+                let bounds = canvas.displayBounds
+                let output = Frames()
+                output.view = canvas
+                var ready = false
+                output.onFrame = { ready = true }
+                let next = SCStream(filter: SCContentFilter(display: screen, excludingWindows: []),
+                                    configuration: captureConfiguration(bounds), delegate: self)
+                candidate = next
+                try next.addStreamOutput(output, type: .screen, sampleHandlerQueue: frameQueue)
+                try await next.startCapture()
+                for _ in 0..<30 {
+                    if ready { break }
+                    try await Task.sleep(nanoseconds: 40_000_000)
+                }
+                try Task.checkCancellation()
+                guard ready, active, !displaysAsleep, self.display === display,
+                      bounds == canvas.displayBounds, resizeTask == nil, stream == nil else { return }
+                stream = next
+                promotedFrames = output
+                candidate = nil
+                displayCapture?.stop()
+                displayCapture = nil
+                refreshToolbarCrop()
+                diagnostic("primary capture restored after first delivered frame")
+            } catch { if !Task.isCancelled { diagnostic("primary capture unavailable; retaining fallback") } }
+        }
+    }
     private func detachStream() {
         toolbarFilterTask?.cancel()
         excludedToolbarID = nil
+        promotion?.cancel(); promotedFrames = nil
         let previous = stream
         stream = nil
         previous?.stopCapture { _ in }
@@ -1936,8 +2103,27 @@ final class SafariView: NSView {
     private var captureSize: CGSize {
         CGSize(width: window.frame.width, height: window.frame.height + chromeAllowance)
     }
-    func windowDidEndLiveResize(_ notification: Notification) { scheduleViewportResize() }
-    func windowDidResize(_ notification: Notification) { scheduleViewportResize() }
+    private func saveViewerFrame() {
+        if active, !closing, !window.inLiveResize {
+            UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: "PinnedViewerFrame")
+        }
+    }
+    func windowDidMove(_ notification: Notification) { saveViewerFrame() }
+    func windowDidEndLiveResize(_ notification: Notification) { saveViewerFrame(); scheduleViewportResize() }
+    func windowDidResize(_ notification: Notification) { saveViewerFrame(); scheduleViewportResize() }
+    private func applyViewport(_ size: CGSize) async throws {
+        let bounds = try await resizeDisplay(to: size)
+        if rejectNextTestResize {
+            rejectNextTestResize = false
+            throw Failure.message("Simulated capture reconfiguration failure.")
+        }
+        if let stream { try await stream.updateConfiguration(captureConfiguration(bounds)) }
+        else { try startDisplayCapture(bounds) }
+        try Task.checkCancellation()
+        canvas.displayBounds = bounds
+        hover?.bounds = bounds
+        refreshToolbarCrop()
+    }
     private func scheduleViewportResize() {
         guard active, !busy, !window.inLiveResize, resizeTask == nil, viewportSize(captureSize) != canvas.displayBounds.size else { return }
         resizeTask = Task { @MainActor [self] in
@@ -1946,14 +2132,21 @@ final class SafariView: NSView {
                 try await Task.sleep(nanoseconds: 50_000_000)
                 let requested = viewportSize(captureSize)
                 guard active, !window.inLiveResize, requested != canvas.displayBounds.size else { return }
-                let bounds = try await resizeDisplay(to: requested)
-                let configuration = captureConfiguration(bounds)
-                if let stream { try await stream.updateConfiguration(configuration) }
-                else { try startDisplayCapture(bounds) }
-                try Task.checkCancellation()
-                canvas.displayBounds = bounds
-                hover?.bounds = bounds
-                refreshToolbarCrop()
+                let previous = canvas.displayBounds
+                do {
+                    try await applyViewport(requested)
+                } catch {
+                    try Task.checkCancellation()
+                    guard let display, active, !closing,
+                          CGDisplayBounds(display.displayID).origin == previous.origin,
+                          originalDisplays.allSatisfy({ activeDisplays()[$0.key] == $0.value }) else { throw error }
+                    try await applyViewport(previous.size)
+                    let top = NSPoint(x: window.frame.minX, y: window.frame.maxY)
+                    window.setContentSize(NSSize(width: previous.width, height: previous.height - chromeAllowance))
+                    window.setFrameTopLeftPoint(top)
+                    saveViewerFrame()
+                    diagnostic("resize recovered at previous viewport")
+                }
                 // If the user kept resizing while macOS applied the mode, pick up the latest dimensions.
                 DispatchQueue.main.async { [weak self] in self?.scheduleViewportResize() }
             } catch is CancellationError {
@@ -1976,6 +2169,7 @@ final class SafariView: NSView {
         }
     }
     func restore() async {
+        if active { UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: "PinnedViewerFrame") }
         active = false
         canvas.updateTopClose(at: nil)
         resizeTask?.cancel(); resizeTask = nil
@@ -2001,6 +2195,7 @@ final class SafariView: NSView {
             try? axSet(target, "AXSize", sizeValue(savedSize))
             try? axSet(target, "AXPosition", positionValue(savedPosition))
         }
+        cachedTabs = nil; cachedToolbarMenu = nil
         safariWindow = nil; safariApp = nil
         display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.captureLayer.contents = nil
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
