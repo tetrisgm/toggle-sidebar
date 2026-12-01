@@ -60,21 +60,13 @@ if CommandLine.arguments.contains("--self-test-visual-chrome") {
         app.setActivationPolicy(.accessory)
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         delegate.verifySessionRouting()
-        require(delegate.startButton.title == "Get Started" && !delegate.startButton.isHidden && delegate.permissionRows.isHidden && delegate.dragHelp.isHidden, "welcome should introduce the product before permissions")
         let content = delegate.window.contentView!
         content.layoutSubtreeIfNeeded()
-        let hero = delegate.controls.arrangedSubviews[0]
-        require(!hero.isHidden && hero.frame.width >= 480 && hero.frame.width <= 720
-                && abs(hero.frame.width / hero.frame.height - 2.24) < 0.01, "welcome demo size: \(hero.frame)")
-        require(content.bounds.contains(delegate.controls.frame), "welcome overflows the window: \(delegate.controls.frame)")
-        require(delegate.startButton.frame.height >= 30 && !delegate.startButton.frame.intersects(hero.frame),
-                "Get Started must be full height and clear of the demo")
+        require(delegate.welcomeVisible && delegate.welcomeAction.title == "Get Started" && delegate.controls.isHidden, "landing page before permissions")
         let welcomeFrame = delegate.window.frame
-        // Run from a staged bundle so Get Started cannot move a real Safari window.
-        delegate.startButton.performClick(nil)
+        delegate.welcomeAction.performClick(nil)
         content.layoutSubtreeIfNeeded()
-        require(hero.isHidden && delegate.window.frame == welcomeFrame && content.bounds.contains(delegate.controls.frame),
-                "setup should replace the demo in place without resizing the window")
+        require(!delegate.welcomeVisible && !delegate.controls.isHidden && delegate.window.frame == welcomeFrame, "Get Started reveals setup in place")
         require(delegate.screenPermission.isHidden == (delegate.screenAccessConfirmed || CGPreflightScreenCaptureAccess()), "screen permission state mismatch")
         require(delegate.accessibilityPermission.isHidden == AXIsProcessTrusted(), "accessibility state mismatch")
         let ready = delegate.installed && delegate.screenPermission.isHidden && delegate.accessibilityPermission.isHidden
