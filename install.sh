@@ -12,4 +12,4 @@ L=$(ls -t ~/Library/Application\ Support/BetterTouchTool/Logs/*.log 2>/dev/null 
 if [ -n "$L" ] && tail -200 "$L" | grep -q "NAMED|toggle_sidebar_selfcheck"; then echo "OK: BetterTouchTool receives the helper's triggers"
 else echo "WARNING: BetterTouchTool did not log the test trigger. Check its settings: external scripting / URL scheme."; fi
 pgrep -xq edge-sidebar && echo "OK: helper running" || echo "WARNING: helper is not running; see ~/Library/Logs/edge-sidebar.log"
-echo "Now rest the pointer on the left side of a Finder or Safari window to try it."
+echo "Now rest the pointer on the left side of a Finder window to try it."

@@ -1,6 +1,5 @@
 # toggle-sidebar
 
-![Safari's vertical tab column expanding when the pointer reaches it, and collapsing when it leaves](docs/demo.gif)
 
 **Tired of sidebars hogging your screen all day? Fear no more.**
 
@@ -34,16 +33,7 @@ That's it. The agent clones the repo, checks BetterTouchTool, runs the installer
    ```
 3. Rest your pointer on the left side of a Finder window. The sidebar should pop out.
 
-Safari switches between Separate and Vertical layouts automatically. More detail, and how to remove it again, is under
-[Install](#install).
-
-| Pointer elsewhere | Pointer on the window's left side |
-|---|---|
-| ![Safari with the vertical tab column collapsed to icons](docs/safari-collapsed.png) | ![Safari with the tab column expanded](docs/safari-expanded.png) |
-| ![Claude with its sidebar hidden](docs/claude-collapsed.png) | ![Claude with its sidebar shown](docs/claude-expanded.png) |
-
-These Safari images show the earlier icon-strip behaviour; Safari now returns to Separate layout when you move away.
-Safari on top, the Claude desktop app below. (The blurry bits are my tabs and chats. Nothing to see there.)
+Safari users can install the standalone [Fullscreen Window for Safari](extras/safari-window/README.md). It handles the top toolbar and left-edge tabs directly.
 
 ## Apps it covers
 
@@ -51,7 +41,6 @@ The ones I live in. Adding your own takes about a minute (see below).
 
 | App | When the pointer rests on the window's left side | When it moves away |
 |---|---|---|
-| **Safari** | Switches to Vertical layout with expanded tab titles; each tab shows as you sweep over it | Switches directly to Separate layout, with no vertical tab strip. New windows start Separate |
 | **Finder** | The sidebar (Favourites, Locations, Tags) appears | It hides |
 | **Notes** | The folder list appears | It hides |
 | **Mail** | The mailbox list appears | It hides |
@@ -62,11 +51,7 @@ The ones I live in. Adding your own takes about a minute (see below).
 | **Claude** (desktop app) | The conversation sidebar appears | It hides |
 | **Codex** (desktop app) | The project / chat sidebar appears | It hides |
 
-**Safari gets special treatment.** It normally stays in Separate layout, with no vertical tab column.
-Hover at the window's left edge to switch to Vertical layout with expanded tab titles; move away to return to Separate.
-The last expanded column width is remembered.
-
-Every other app simply gets its own "toggle sidebar" keyboard shortcut, once on the way in and once on the way out
+Each listed app simply gets its own "toggle sidebar" keyboard shortcut, once on the way in and once on the way out
 (see Known limits).
 
 It works on whichever window is under the pointer, also when that app is not in front. Windows smaller than
@@ -83,7 +68,6 @@ git clone https://github.com/tetrisgm/toggle-sidebar && cd toggle-sidebar && ./i
 
 `install.sh` adds the named triggers to BetterTouchTool, builds the helper into `~/bin`, installs it as a login job,
 copies the app list to `~/.config/edge-sidebar.json` (kept if you already have one) and runs a self-check.
-Safari starts in Separate layout; hovering switches it to Vertical automatically.
 
 It only adds triggers with this repo's own UUIDs (they start `5A1C`); nothing else in your BetterTouchTool setup is
 changed. It is safe to re-run, the helper needs no macOS permission of its own, and `./uninstall.sh` removes it all.
@@ -96,35 +80,15 @@ by an agent in one evening, so it is written for one.
 For the curious. You don't need any of this to use it.
 
 - `edge-sidebar/edge-sidebar.swift` checks the pointer about 25 times a second. When it rests for 0.06 s in the
-  left 28 px of a listed app's window (Safari: 75 px, 0.04 s hover delay after the pointer settles within 8 px), it fires that app's "show" trigger.
+  left 28 px of a listed app's window, it fires that app's "show" trigger.
   When the pointer is more than 340 px from the window's left side, or leaves the window, it fires "hide".
-  Safari hides without an added delay; other apps retain the 0.3 s grace period.
   Defaults are constants at the top of the file; per-app delays are configurable.
 - A trigger is fired by opening `btt://trigger_named/?trigger_name=…`. The named trigger in BetterTouchTool then
-  sends the keyboard shortcut, or for Safari runs an AppleScript.
+  sends the keyboard shortcut.
 - An app's own small windows (tab previews, tooltips, popovers) are looked through, so hovering a Safari tab
   does not count as leaving the window.
 - The helper runs as LaunchAgent `local.edge-sidebar` and logs each show/hide to `~/Library/Logs/edge-sidebar.log`.
   Create `~/.config/edge-sidebar.trace` to log what is under the pointer; delete it to stop.
-
-### Safari's vertical tab column
-
-The BTT AppleScripts select View → Tab Layout → Vertical on entry, then set the column's accessibility
-splitter (`splitter 2 of splitter group 1`) to the saved width (`~/.config/safari-tabcol-width`, default 240).
-On exit they save the expanded width and select Separate directly, without hiding or collapsing the sidebar first.
-The AppleScripts are in `bettertouchtool/scripts/` and run with BTT's Accessibility permission.
-`safari_tabcol_toggle` switches between these same layouts. Safari's layout menu can affect multiple windows.
-
-![Sweeping the pointer down Safari's tab column, each tab showing as it passes](docs/tab-scrubbing.gif)
-
-**Tab scrubbing** (`"scrubTabs": true`): while the column is open, sweep the pointer down the tabs and each one shows
-as you pass over it. Whichever tab you end on stays selected, no click needed.
-Only the leftmost 160 px of each tab row select tabs; moving right across the rest of the column keeps the selected tab.
-The expansion action publishes row positions immediately after setting the column width, with no fixed startup wait.
-While open, tab hit testing runs at 120 Hz and prioritises the newest hovered tab.
-The `safari_tab_geometry` trigger refreshes positions periodically; switching sends one direct Apple Event per selected tab, without compiling or running AppleScript, so macOS asks
-once whether `edge-sidebar` may control Safari. Sleeping tabs reload when you pass them.
-Physical hover tab switching was confirmed working on Safari 27.3 on 2026-11-29 after fixing asynchronous geometry loading.
 
 ## Add or change an app
 
@@ -132,25 +96,22 @@ Edit `~/.config/edge-sidebar.json`. It is read live; no restart.
 
 ```json
 {
-  "com.apple.finder": "sidebar_opt_cmd_s",
-  "com.apple.Safari": { "show": "safari_tabcol_expand", "hide": "safari_tabcol_collapse",
-                        "activate": false, "collapseNew": true, "zone": 75, "hoverDelay": 0.04, "hoverSlop": 8, "hideDelay": 0 }
+  "com.apple.finder": "sidebar_opt_cmd_s"
 }
 ```
 
 - A plain name is one named trigger used for both directions (a toggle).
 - An object gives separate `show` and `hide` triggers. Optional: `activate` (false if the trigger does not need
   the app in front), `collapseNew` (run `hide` for windows that appear), `zone` (hover width in px),
-  `hoverDelay` / `hideDelay` (seconds; defaults 0.06 / 0.3, Safari uses 0.04 / 0).
+  `hoverDelay` / `hideDelay` (seconds; defaults 0.06 / 0.3).
 - `hoverSlop` (pixels; default 0 disables movement checking): moving farther than this from the dwell anchor
-  restarts the hover delay. Safari uses 8 px so quick passes do not reveal tabs.
+  restarts the hover delay.
 - Find an app's bundle identifier with `osascript -e 'id of app "Name"'`.
 
 Named triggers that ship in `triggers.json`:
 
 | Named trigger | Sends | Used by |
 |---|---|---|
-| `safari_tabcol_expand` / `safari_tabcol_collapse` / `safari_tabcol_toggle` | AppleScript (Separate / Vertical layout and column width) | Safari |
 | `sidebar_opt_cmd_s` | Opt+Cmd+S | Finder, Notes |
 | `sidebar_ctrl_cmd_s` | Ctrl+Cmd+S | Mail, Music, TV, Preview, Reminders, Calendar |
 | `sidebar_cmd_b` | Cmd+B | Claude |
@@ -163,12 +124,9 @@ An app with another shortcut needs one more named trigger in BetterTouchTool: tr
 
 It's a hover trick, not magic.
 
-- **Apps other than Safari are toggled blindly.** The helper cannot see whether a sidebar is open. If you open one
+- **Listed apps are toggled blindly.** The helper cannot see whether a sidebar is open. If you open one
   by hand, that app runs inverted (hides on approach) until you toggle it once more by hand.
 - **Only the left side.** Right-hand inspectors and sidebars are not covered.
-- **Safari layout switching is experimental.** Hiding the sidebar before switching to Compact previously left a
-  stuck grey column in Safari 27.3. Direct switching reclaimed the full content width in five scripted cycles.
-  Tab scrubbing has been confirmed by physical hover; the earlier grey-column failure remains a compatibility caution.
 
 ## Bonus: spread to maximise
 
