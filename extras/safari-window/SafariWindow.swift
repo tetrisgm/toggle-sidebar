@@ -886,6 +886,12 @@ final class SafariView: NSView {
         controls.orientation = .vertical
         controls.alignment = .centerX
         controls.spacing = 10
+        // The viewer has a black canvas even when macOS uses its light appearance.
+        let sidebarAppearance = NSAppearance(named: .darkAqua)
+        tabsScroll.appearance = sidebarAppearance
+        tabsScroll.backgroundColor = .windowBackgroundColor
+        expandedTabs.appearance = sidebarAppearance
+        tabPreview.appearance = sidebarAppearance
         canvas.wantsLayer = true
         canvas.layer?.backgroundColor = NSColor.black.cgColor
         canvas.layer?.masksToBounds = true

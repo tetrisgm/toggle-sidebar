@@ -116,7 +116,11 @@ struct TabSnapshot {
         spacing = 4
         edgeInsets = NSEdgeInsets(top: 6, left: 5, bottom: 6, right: 5)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.95).cgColor
+        var panelColor = NSColor.black.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            panelColor = NSColor.windowBackgroundColor.cgColor
+        }
+        layer?.backgroundColor = panelColor
         layer?.cornerRadius = 8
         let cache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Safari/Favicon Cache")
         var db: OpaquePointer?
@@ -159,7 +163,7 @@ struct TabSnapshot {
                 x.toolTip = "Close tab"
                 x.frame = NSRect(x: 207, y: 1, width: 22, height: 22)
                 x.wantsLayer = true
-                x.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+                x.layer?.backgroundColor = panelColor
                 button.addSubview(x)
             }
         }
