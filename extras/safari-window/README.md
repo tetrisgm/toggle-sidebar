@@ -61,6 +61,7 @@ be completed for public distribution; packaging alone does not make it Gatekeepe
    Click **New Tab** below the last row to open and select a tab in the pinned window.
    Within 52 points of the top, the viewer reveals its window controls and Safari’s native tab row and address field.
    Moving below the controls or leaving the window hides both. The viewer crops the captured display and maps pointer input to the same region.
+   After a reveal, resize or wake, the viewer checks the rendered window edges locally using text recognition and tab icon samples. Two matching observations can trigger one layout repair. The check logs only its outcome.
 6. **Command–Option–drag** moves the viewer. Resize using its edges; Safari’s logical viewport follows the viewer so pages reflow at normal size.
    The viewer remembers its position and size across launches. If display reconfiguration fails, it tries to restore the last working size.
 7. **Command–period** restores Safari and the setup controls. **Command–Q** restores Safari and quits.

@@ -6,7 +6,26 @@ func require(_ condition: @autoclosure () -> Bool, _ message: String = "check fa
     guard condition() else { fputs("FAIL: \(message)\n", stderr); exit(1) }
 }
 
-if CommandLine.arguments.contains("--self-test-title-zoom") {
+if CommandLine.arguments.contains("--self-test-visual-chrome") {
+    let sample = NSImage(size: NSSize(width: 500, height: 160))
+    sample.lockFocus()
+    NSColor.white.setFill()
+    NSBezierPath(rect: NSRect(origin: .zero, size: sample.size)).fill()
+    for (i, name) in ["Mountain", "Notebook"].enumerated() {
+        (name as NSString).draw(at: CGPoint(x: 18 + 240*i, y: 90), withAttributes: [.font: NSFont.systemFont(ofSize: 24), .foregroundColor: NSColor.black])
+    }
+    sample.unlockFocus()
+    let image = sample.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+    let region = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+    let observed = try VisualChrome.words(image, region: region)
+    require(observed.count == 2, "OCR must read both landmarks")
+    require(!VisualChrome.displaced(observed, observed: observed, hidden: false, horizontal: true), "identical screenshot")
+    let shifted = observed.map { ChromeAnchor(text: $0.text, center: CGPoint(x: $0.center.x, y: $0.center.y + 30)) }
+    require(VisualChrome.displaced(shifted, observed: observed, hidden: false, horizontal: true), "shifted toolbar")
+    require(VisualChrome.displaced(observed, observed: observed, hidden: true, horizontal: true), "unexpected visible toolbar")
+    require(!VisualChrome.displaced(observed, observed: Array(observed.prefix(1)), hidden: true, horizontal: true), "single page title")
+    print("PASS rendered OCR landmarks: aligned, shifted, unexpectedly visible and ambiguous")
+} else if CommandLine.arguments.contains("--self-test-title-zoom") {
     MainActor.assumeIsolated {
         _ = NSApplication.shared
         let panel = ViewerWindow(contentRect: NSRect(x: 180, y: 180, width: 800, height: 600),

@@ -956,9 +956,32 @@ final class SafariView: NSView {
                     alert.beginSheetModal(for: window, completionHandler: nil)
                 }
             }
-            busy = false; updatePermissionControls()
+            busy = false; updatePermissionControls(); scheduleViewportResize()
+            if active, CommandLine.arguments.contains("--verify-visual-chrome") { await verifyVisualSidebar() }
             if active, CommandLine.arguments.contains("--verify-recovery") { await verifyRecovery() }
         }
+    }
+    private func verifyVisualSidebar() async {
+        guard let hover else { return }
+        hover.testing = true
+        defer { tabsScroll.layer?.transform = CATransform3DIdentity; hover.request(false); hover.testing = false }
+        hover.request(true)
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        await visualTask?.value
+        visualEpoch &+= 1
+        let before = visualRepairs
+        auditVisualChrome()
+        await visualTask?.value
+        guard before == visualRepairs else { diagnostic("FAIL visual sidebar baseline"); return }
+        tabsScroll.wantsLayer = true
+        tabsScroll.layer?.transform = CATransform3DMakeTranslation(40, 0, 0)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        visualEpoch &+= 1
+        auditVisualChrome()
+        await visualTask?.value
+        diagnostic(visualRepairs == before + 1 && CATransform3DIsIdentity(tabsScroll.layer!.transform)
+                   ? "PASS visual sidebar detected and repaired injected 40-point displacement"
+                   : "FAIL visual sidebar displacement")
     }
     private var rejectNextTestResize = false
     private func verifyRecovery() async {
@@ -978,7 +1001,7 @@ final class SafariView: NSView {
         diagnostic("PASS rejected resize restored working dimensions with Safari pinned")
         guard let hover, let id = canvas.targetWindowID else { return }
         let token = UUID().uuidString
-        let html = "<!doctype html><meta name='color-scheme' content='light'><title>" + token + "</title><style>*{margin:0}header{height:96px;background:magenta}body{background:navy}</style><header></header>"
+        let html = "<!doctype html><meta name='color-scheme' content='light'><title>" + token + "</title><style>*{margin:0}header{height:96px;background:magenta}body{background:navy;height:500vh}</style><header></header><script>onload=()=>{scrollTo(0,600);setTimeout(()=>{if(scrollY>0)document.title+='-scrolled';scrollTo(0,0)},300)}</script>"
         let url = "data:text/html;base64," + Data(html.utf8).base64EncodedString()
         func script(_ body: String) -> NSAppleEventDescriptor? {
             NSAppleScript(source: "tell application id \"com.apple.Safari\" to tell window id \(id)\n" + body + "\nend tell")?.executeAndReturnError(nil)
@@ -990,8 +1013,19 @@ final class SafariView: NSView {
         defer {
             hover.request(false)
             hover.testing = false
-            _ = script("repeat with t in (tabs whose name is \"\(token)\")\nclose t\nend repeat\nset current tab to tab \(previous)")
+            _ = script("repeat with t in (tabs whose name starts with \"\(token)\")\nclose t\nend repeat\nset current tab to tab \(previous)")
         }
+        let fixedDisplay = canvas.displayBounds
+        let fixedFrame = window.frame
+        for _ in 0..<30 {
+            if script("get name of current tab")?.stringValue == token + "-scrolled" { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard script("get name of current tab")?.stringValue == token + "-scrolled",
+              canvas.displayBounds == fixedDisplay, window.frame == fixedFrame else {
+            diagnostic("FAIL scrolling changed viewport or fixture did not scroll"); return
+        }
+        diagnostic("PASS scrolling Safari page preserved viewer and virtual display dimensions")
         var baseline: [Bool: [Bool]] = [:]
         do {
             for phase in ["before", "after"] {
@@ -1105,8 +1139,6 @@ final class SafariView: NSView {
         guard let pos = pointOf(target), let size = sizeOf(target) else {
             throw Failure.message("Safari’s window moved during setup. Try pinning again.")
         }
-        AXUIElementSetMessagingTimeout(app, 0.25)
-        AXUIElementSetMessagingTimeout(target, 0.25)
         safariApp = app; safariWindow = target; savedPosition = pos; savedSize = size
         diagnostic("starting; original Safari frame=\(pos) \(size)")
         originalDisplays = activeDisplays()
@@ -1230,7 +1262,10 @@ final class SafariView: NSView {
             throw Failure.message("Safari did not settle on the temporary display.")
         }
         try await moveToVirtualDisplay()
-        try axSet(target, "AXFullScreen", kCFBooleanTrue)
+        // A timed-out request can still be in flight. Observe the actual fullscreen
+        // state before deciding whether the existing button fallback is needed.
+        let fullscreenResult = AXUIElementSetAttributeValue(target, "AXFullScreen" as CFString, kCFBooleanTrue)
+        if fullscreenResult != .success { diagnostic("fullscreen request returned \(fullscreenResult.rawValue); checking window geometry") }
         func waitForFullScreen() async throws -> Bool {
             for _ in 0..<80 {
                 if (axValue(target, "AXFullScreen") as? Bool) == true,
@@ -1278,6 +1313,7 @@ final class SafariView: NSView {
         self.hover = hover
         hover.onIcons = { [weak self] visible in
             guard let self else { return }
+            visualEpoch &+= 1
             if visible, let id = canvas.targetWindowID {
                 tabPreview.show(in: canvas, windowID: id)
             } else { tabPreview.removeFromSuperview() }
@@ -1402,6 +1438,8 @@ final class SafariView: NSView {
         } else if let preview { window.setFrameTopLeftPoint(NSPoint(x: preview.frame.minX, y: preview.frame.maxY)) }
         else { window.center() }
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        AXUIElementSetMessagingTimeout(target, 0.25)
         active = true; canvas.inputEnabled = true; stopButton.isEnabled = true
         safari.activate(options: [])
         window.makeKeyAndOrderFront(nil)
@@ -1459,6 +1497,7 @@ final class SafariView: NSView {
                 if self.active {
                     if let id = self.canvas.targetWindowID, self.leftSlide.target > 0 || self.cachedTabs == nil { self.refreshTabs(id) }
                     self.hover?.refreshStartPage()
+                    self.auditVisualChrome()
                     self.refreshAddressFocus()
                     self.refreshToolbarCrop()
                 }
@@ -1835,6 +1874,118 @@ final class SafariView: NSView {
             } catch { diagnostic("Toolbar capture filter update failed: \(error.localizedDescription)") }
         }
     }
+    private var visualRepairs = 0
+    private var visualEpoch = 0
+    private var auditedEpoch = -1
+    private var visualTask: Task<Void, Never>?
+    private var lastLeftLabels: [ChromeAnchor] = []
+    private var lastTopLabels: [ChromeAnchor] = []
+    private var lastIcons: [IconSample] = []
+
+    private func auditVisualChrome() {
+        guard active, window.isVisible, !window.isMiniaturized, visualTask == nil,
+              auditedEpoch != visualEpoch else { return }
+        let epoch = visualEpoch
+        let number = CGWindowID(window.windowNumber)
+        let size = canvas.bounds.size
+        let panel = leftSlide.target > 0
+        let icons = tabPreview.superview != nil
+        let top = canvas.showsToolbar
+        let rows = panel ? expandedTabs : tabPreview
+        var labels: [ChromeAnchor] = []
+        var samples: [IconSample] = []
+        if panel || icons {
+            for case let row as NSButton in rows.arrangedSubviews where row.tag > 0 {
+                guard let cell = row.cell else { continue }
+                let rect = row.convert(row.bounds, to: canvas)
+                guard rect.midY > 10, rect.midY < min(600, size.height - 10) else { continue }
+                if panel { labels.append(ChromeAnchor(text: row.title, center: CGPoint(x: 5, y: rect.midY))) }
+                let icon = cell.imageRect(forBounds: row.bounds)
+                guard !icon.isEmpty, let rep = row.bitmapImageRepForCachingDisplay(in: row.bounds) else { continue }
+                row.cacheDisplay(in: row.bounds, to: rep)
+                guard let image = rep.cgImage else { continue }
+                let scale = CGFloat(image.width) / row.bounds.width
+                let y = row.isFlipped ? icon.midY : row.bounds.height - icon.midY
+                let patch = CGRect(x: (icon.midX - 8) * scale, y: (y - 8) * scale, width: 16 * scale, height: 16 * scale)
+                if let crop = image.cropping(to: patch) {
+                    samples.append(IconSample(center: CGPoint(x: 5 + icon.midX, y: rect.midY), pixels: IconSample.grayscale(crop)))
+                }
+                if samples.count >= 12 { break }
+            }
+            lastLeftLabels = labels
+            lastIcons = samples
+        } else { labels = lastLeftLabels; samples = lastIcons }
+        let measuredTop = canvas.horizontalTabs().compactMap { node, frame -> ChromeAnchor? in
+            guard frame.width > 40, let name = (axValue(node, "AXTitle") as? String) ?? (axValue(node, "AXDescription") as? String) else { return nil }
+            let rect = canvas.imageRect, src = canvas.sourceRect
+            return ChromeAnchor(text: name, center: CGPoint(x: rect.minX + (frame.midX - src.minX) * rect.width / src.width,
+                                                            y: rect.minY + (frame.midY - src.minY) * rect.height / src.height))
+        }
+        if !measuredTop.isEmpty { lastTopLabels = measuredTop }
+        let topLabels = measuredTop.isEmpty ? lastTopLabels : measuredTop
+        visualTask = Task { @MainActor in
+            defer { visualTask = nil }
+            @MainActor func current() -> Bool { !Task.isCancelled && active && !displaysAsleep && visualEpoch == epoch }
+            do {
+                let content = try await SCShareableContent.current
+                guard current(), let target = content.windows.first(where: { $0.windowID == number }) else { return }
+                let config = SCStreamConfiguration()
+                config.width = Int(size.width); config.height = Int(size.height)
+                config.ignoreShadowsSingleWindow = true; config.showsCursor = false
+                let filter = SCContentFilter(desktopIndependentWindow: target)
+                func inspect() async throws -> Set<ChromeFault> {
+                    let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                    return try await Task.detached(priority: .utility) { [labels, samples] in
+                        var faults = Set<ChromeFault>()
+                        let horizontal = try VisualChrome.words(image, region: CGRect(x: 0, y: 0, width: size.width, height: min(160, size.height)))
+                        if VisualChrome.displaced(topLabels, observed: horizontal, hidden: !top, horizontal: true) { faults.insert(.top) }
+                        if !labels.isEmpty {
+                            let vertical = try VisualChrome.words(image, region: CGRect(x: 0, y: 0, width: min(280, size.width), height: min(600, size.height)), leadingEdge: true)
+                            if CommandLine.arguments.contains("--verify-visual-chrome"), panel {
+                                let indexed = labels.compactMap { a in vertical.first { $0.text.lowercased().contains(a.text.lowercased().prefix(8)) } }
+                                diagnostic("visual OCR labels=\(labels.count) words=\(vertical.count) matches=\(indexed.count) leading=\(indexed.prefix(4).map { Int($0.center.x) })")
+                            }
+                            if VisualChrome.displaced(labels, observed: vertical, hidden: !panel, horizontal: false) { faults.insert(.left) }
+                        }
+                        if samples.count >= 3 && (panel || icons) && samples.filter({ $0.matches(image, offset: 0) }).count < 3 {
+                            for dx in stride(from: -48, through: 64, by: 2) where abs(dx) >= 12 {
+                                if samples.filter({ $0.matches(image, offset: 0, dx: CGFloat(dx)) }).count >= 3 { faults.insert(.left); break }
+                            }
+                        }
+                        for offset in stride(from: -56, through: 56, by: 2) where (!panel && !icons) || abs(offset) >= 12 {
+                            if samples.filter({ $0.matches(image, offset: CGFloat(offset)) }).count >= 3 &&
+                                ((!panel && !icons) || samples.filter({ $0.matches(image, offset: 0) }).count < 3) {
+                                faults.insert(.left); break
+                            }
+                        }
+                        return faults
+                    }.value
+                }
+                let first = try await inspect()
+                guard current() else { return }
+                auditedEpoch = epoch
+                guard !first.isEmpty else { return }
+                try await Task.sleep(nanoseconds: 180_000_000)
+                guard current() else { return }
+                let confirmed = first.intersection(try await inspect())
+                guard current(), !confirmed.isEmpty else { return }
+                visualRepairs &+= 1
+                if confirmed.contains(.top) { excludedToolbarID = CGWindowID.max; refreshToolbarCrop() }
+                if confirmed.contains(.left) {
+                    if panel { tabsScroll.setFrameOrigin(.zero); tabsScroll.layer?.transform = CATransform3DIdentity }
+                    else { tabsScroll.removeFromSuperview(); if !icons { tabPreview.removeFromSuperview() } }
+                    canvas.layoutSubtreeIfNeeded()
+                }
+                sampleReveals(at: CACurrentMediaTime())
+                canvas.updateCrop()
+                canvas.needsDisplay = true
+                try await Task.sleep(nanoseconds: 250_000_000)
+                guard current() else { return }
+                let residual = try await inspect().intersection(confirmed)
+                if current() { diagnostic(residual.isEmpty ? "visual chrome realigned" : "visual chrome mismatch persisted after one repair") }
+            } catch { if current() { auditedEpoch = epoch; diagnostic("visual chrome check unavailable") } }
+        }
+    }
     func refreshToolbarCrop() {
         guard let target = safariWindow else { return }
         // Safari may retain the AX toolbar group while its fullscreen toolbar
@@ -1866,15 +2017,13 @@ final class SafariView: NSView {
             }
             return nil
         }
-        if let split = children.first(where: { axValue($0, "AXRole") as? String == "AXSplitGroup" }),
+        if calibratedPageInset == nil, let split = children.first(where: { axValue($0, "AXRole") as? String == "AXSplitGroup" }),
            let inset = viewportTop(split, depth: 0) {
-            canvas.pageInset = inset
-            chromeAllowance = inset
-        } else if chromeAllowance == 0 {
-            chromeAllowance = canvas.chromeBottom
+            calibratedPageInset = inset
+            if chromeAllowance == 0 { chromeAllowance = inset; scheduleViewportResize() }
         }
+        canvas.pageInset = calibratedPageInset
         canvas.updateCrop()
-        scheduleViewportResize()
     }
     private func updateWindowCorners() {
         let borderless = !window.styleMask.contains(.titled)
@@ -1898,6 +2047,7 @@ final class SafariView: NSView {
         let progress = reduce ? toolbarSlide.target : toolbarSlide.value(at: time)
         let title = titleHeight * (reduce ? titleSlide.target : titleSlide.value(at: time))
         if canvas.panelWidth != width || canvas.toolbarProgress != progress || canvas.titleOffset != title {
+            visualEpoch &+= 1
             canvas.titleOffset = title
             canvas.toolbarProgress = progress
             canvas.panelWidth = width
@@ -1974,6 +2124,7 @@ final class SafariView: NSView {
         return configuration
     }
     @objc private func displaySleeping() {
+        visualEpoch &+= 1
         displaysAsleep = true
         promotion?.cancel()
         wakeTask?.cancel()
@@ -2099,6 +2250,7 @@ final class SafariView: NSView {
     }
     // A toolbar reveal can move Safari's chrome and temporarily change the canvas
     // constraints. Neither changes the user's chosen window size.
+    private var calibratedPageInset: CGFloat?
     private var chromeAllowance: CGFloat = 0
     private var captureSize: CGSize {
         CGSize(width: window.frame.width, height: window.frame.height + chromeAllowance)
@@ -2110,7 +2262,7 @@ final class SafariView: NSView {
     }
     func windowDidMove(_ notification: Notification) { saveViewerFrame() }
     func windowDidEndLiveResize(_ notification: Notification) { saveViewerFrame(); scheduleViewportResize() }
-    func windowDidResize(_ notification: Notification) { saveViewerFrame(); scheduleViewportResize() }
+    func windowDidResize(_ notification: Notification) { visualEpoch &+= 1; saveViewerFrame(); scheduleViewportResize() }
     private func applyViewport(_ size: CGSize) async throws {
         let bounds = try await resizeDisplay(to: size)
         if rejectNextTestResize {
@@ -2122,6 +2274,7 @@ final class SafariView: NSView {
         try Task.checkCancellation()
         canvas.displayBounds = bounds
         hover?.bounds = bounds
+        calibratedPageInset = nil
         refreshToolbarCrop()
     }
     private func scheduleViewportResize() {
@@ -2170,6 +2323,7 @@ final class SafariView: NSView {
     }
     func restore() async {
         if active { UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: "PinnedViewerFrame") }
+        visualTask?.cancel(); visualEpoch &+= 1; lastIcons = []; lastLeftLabels = []; lastTopLabels = []
         active = false
         canvas.updateTopClose(at: nil)
         resizeTask?.cancel(); resizeTask = nil
@@ -2200,6 +2354,7 @@ final class SafariView: NSView {
         display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.captureLayer.contents = nil
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
         canvas.addressEditing = false; canvas.ignoreAddressFocus = false
+        calibratedPageInset = nil
         chromeAllowance = 0
         canvas.pageInset = nil; canvas.chromeBottom = 0; canvas.menuHeight = 0; canvas.showsToolbar = false; canvas.updateCrop()
         leftSlide = RevealSlide(); toolbarSlide = RevealSlide(); titleSlide = RevealSlide()
