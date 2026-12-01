@@ -304,6 +304,7 @@ final class SafariView: NSView {
         return true
     }
     override func mouseDown(with e: NSEvent) {
+        stopAutoScroll()
         if e.modifierFlags.contains([.command, .option]) { window?.performDrag(with: e); return }
         let local = convert(e.locationInWindow, from: nil)
         guard inputEnabled, imageRect.contains(local) else { return }
@@ -362,9 +363,89 @@ final class SafariView: NSView {
     override func rightMouseDown(with e: NSEvent) { guard inputEnabled, imageRect.contains(convert(e.locationInWindow, from: nil)) else { return }; buttons.insert(CGMouseButton.right.rawValue); postMouse(e, .rightMouseDown, .right) }
     override func rightMouseUp(with e: NSEvent) { postMouse(e, .rightMouseUp, .right); buttons.remove(CGMouseButton.right.rawValue) }
     override func rightMouseDragged(with e: NSEvent) { postMouse(e, .rightMouseDragged, .right) }
-    override func otherMouseDown(with e: NSEvent) { guard inputEnabled, imageRect.contains(convert(e.locationInWindow, from: nil)) else { return }; buttons.insert(CGMouseButton.center.rawValue); postMouse(e, .otherMouseDown, .center) }
-    override func otherMouseUp(with e: NSEvent) { postMouse(e, .otherMouseUp, .center); buttons.remove(CGMouseButton.center.rawValue) }
-    override func otherMouseDragged(with e: NSEvent) { postMouse(e, .otherMouseDragged, .center) }
+    private var middleHeld = false
+    private var hardwareMiddleDown = false
+    private var scrollAnchor: CGPoint?
+    private let scrollMarker = CALayer()
+    private var lastScrollTick: TimeInterval = 0
+
+    private func middleRole(at point: CGPoint) -> String? {
+        let app = AXUIElementCreateApplication(targetPID)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success else { return nil }
+        for _ in 0..<16 {
+            guard let el = hit else { break }
+            let role = axValue(el, "AXRole") as? String
+            if role == "AXLink" || role == "AXWebArea" { return role }
+            guard let parent = axValue(el, "AXParent") else { break }
+            hit = (parent as! AXUIElement)
+        }
+        return nil
+    }
+    private func stopAutoScroll() {
+        scrollMarker.removeFromSuperlayer()
+        scrollAnchor = nil
+    }
+    func beginMiddle(at local: CGPoint) {
+        guard inputEnabled, imageRect.contains(local), !middleHeld else { return }
+        middleHeld = true
+        if scrollAnchor != nil { stopAutoScroll(); return }
+        let point = mapped(local)
+        let role = middleRole(at: point)
+        if role == "AXWebArea" {
+            scrollAnchor = local
+            lastScrollTick = ProcessInfo.processInfo.systemUptime
+            scrollMarker.contents = NSImage(systemSymbolName: "arrow.up.and.down.and.arrow.left.and.right", accessibilityDescription: "Autoscroll")?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            scrollMarker.backgroundColor = NSColor.lightGray.cgColor
+            scrollMarker.cornerRadius = 12
+            scrollMarker.frame = CGRect(x: local.x-12, y: local.y-12, width: 24, height: 24)
+            layer?.addSublayer(scrollMarker)
+            return
+        }
+        // Safari's native Command-click opens a link using its tab preferences.
+        let button: CGMouseButton = role == "AXLink" ? .left : .center
+        let types: [CGEventType] = button == .left ? [.leftMouseDown, .leftMouseUp] : [.otherMouseDown, .otherMouseUp]
+        for type in types {
+            if let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button) {
+                event.flags = button == .left ? .maskCommand : []
+                event.setIntegerValueField(.mouseEventClickState, value: 1)
+                postPointerEvent(event, at: point)
+            }
+        }
+    }
+    func updateMiddlePointer(at local: CGPoint, overViewer: Bool, pressed: Bool) {
+        if pressed != hardwareMiddleDown {
+            hardwareMiddleDown = pressed
+            if pressed && overViewer { beginMiddle(at: local) }
+            if !pressed { middleHeld = false }
+        }
+        guard let anchor = scrollAnchor else { return }
+        guard overViewer, imageRect.contains(local) else { stopAutoScroll(); return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let dt = min(0.05, now - lastScrollTick)
+        guard dt >= 1.0 / 60 else { return }
+        lastScrollTick = now
+        func delta(_ offset: CGFloat) -> Int32 {
+            guard abs(offset) > 5 else { return 0 }
+            return Int32((-offset * 5 * dt).rounded())
+        }
+        let y = delta(local.y-anchor.y), x = delta(local.x-anchor.x)
+        if (x != 0 || y != 0), let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0) {
+            postPointerEvent(wheel, at: mapped(anchor))
+        }
+    }
+    override func otherMouseDown(with e: NSEvent) {
+        if e.buttonNumber == 2 { beginMiddle(at: convert(e.locationInWindow, from: nil)) }
+        else if let button = CGMouseButton(rawValue: UInt32(e.buttonNumber)) { postMouse(e, .otherMouseDown, button) }
+    }
+    override func otherMouseUp(with e: NSEvent) {
+        if e.buttonNumber == 2 { middleHeld = false }
+        else if let button = CGMouseButton(rawValue: UInt32(e.buttonNumber)) { postMouse(e, .otherMouseUp, button) }
+    }
+    override func otherMouseDragged(with e: NSEvent) {
+        if e.buttonNumber != 2, let button = CGMouseButton(rawValue: UInt32(e.buttonNumber)) { postMouse(e, .otherMouseDragged, button) }
+    }
     override func scrollWheel(with e: NSEvent) {
         guard inputEnabled else { return }
         // Preserve precise scrolling, momentum and phase from the original event.
@@ -405,6 +486,8 @@ final class SafariView: NSView {
         forwardKey(e); return true
     }
     func releaseButtons() {
+        stopAutoScroll()
+        middleHeld = false
         if pendingDown != nil { buttons.remove(CGMouseButton.left.rawValue); pendingDown = nil }
         guard targetPID != 0 else { return }
         for raw in buttons {
@@ -1068,7 +1151,7 @@ final class SafariView: NSView {
             return result
         }
         func find(_ node: AXUIElement, _ depth: Int, _ filter: (AXUIElement, String) -> Bool) -> AXUIElement? {
-            guard depth < 14, let role = axValue(node, "AXRole") as? String, role != "AXWebArea" else { return nil }
+            guard depth < 14, let role = axValue(node, "AXRole") as? String, role != "AXWebArea" || CommandLine.arguments.contains("--verify-middle") else { return nil }
             if filter(node, role) { return node }
             for child in axValue(node, "AXChildren") as? [AXUIElement] ?? [] {
                 if let result = find(child, depth + 1, filter) { return result }
@@ -1088,6 +1171,7 @@ final class SafariView: NSView {
         let count = try script("return count of tabs of w").int32Value
         hover.testing = true
         defer { hover.testing = false }
+        if !CommandLine.arguments.contains("--verify-middle") {
         for populated in [true, false] {
             let setup = populated ? " with properties {URL:\"https://example.com/\"}" : ""
             _ = try script("set t to make new tab at end of tabs of w" + setup + "\nset current tab of w to t")
@@ -1134,6 +1218,39 @@ final class SafariView: NSView {
             }
             guard navigated else { throw Failure.message("Suggestion click did not navigate.") }
             diagnostic("PASS site suggestion navigation populated=\(populated)")
+        }
+        }
+        if CommandLine.arguments.contains("--verify-middle") {
+            let html = "<body style='height:5000px;padding:100px'><a href='https://example.org/#viewer-middle'>Middle check</a></body>"
+            let url = "data:text/html;base64," + Data(html.utf8).base64EncodedString()
+            _ = try script("set t to make new tab at end of tabs of w with properties {URL:\"\(url)\"}\nset current tab of w to t")
+            defer {
+                _ = try? script("repeat with i from (count of tabs of w) to 1 by -1\nset u to URL of tab i of w\nif u is \"\(url)\" or u is \"https://example.org/#viewer-middle\" then close tab i of w\nend repeat\nset current tab of w to tab \(previous) of w")
+            }
+            try await Task.sleep(nanoseconds: 800_000_000)
+            guard let link = find(browser,0,{ el,r in r == "AXLink" && (axValue(el,"AXURL") as? URL)?.fragment == "viewer-middle" }),
+                  let origin = pointOf(link), let size = sizeOf(link) else { throw Failure.message("Middle-click fixture link missing.") }
+            let r = canvas.imageRect, src = canvas.sourceRect
+            func local(_ p: CGPoint) -> CGPoint {
+                CGPoint(x:r.minX+(p.x-src.minX)*r.width/src.width,y:r.minY+(p.y-src.minY)*r.height/src.height)
+            }
+            let page = local(CGPoint(x:src.midX,y:src.midY))
+            canvas.updateMiddlePointer(at: page, overViewer: true, pressed: true)
+            canvas.updateMiddlePointer(at: page, overViewer: true, pressed: false)
+            for _ in 0..<12 {
+                try await Task.sleep(nanoseconds: 30_000_000)
+                canvas.updateMiddlePointer(at: CGPoint(x:page.x,y:page.y+40), overViewer:true, pressed:false)
+            }
+            canvas.updateMiddlePointer(at:page,overViewer:true,pressed:true)
+            canvas.updateMiddlePointer(at:page,overViewer:true,pressed:false)
+            guard let scrolled = pointOf(link), scrolled.y < origin.y - 2 else { throw Failure.message("Middle autoscroll did not move page.") }
+            diagnostic("PASS middle autoscroll moved Safari content")
+            let point = local(CGPoint(x:scrolled.x+size.width/2,y:scrolled.y+size.height/2))
+            canvas.updateMiddlePointer(at:point,overViewer:true,pressed:true)
+            canvas.updateMiddlePointer(at:point,overViewer:true,pressed:false)
+            try await Task.sleep(nanoseconds: 600_000_000)
+            guard try script("return count of (tabs of w whose URL is \"https://example.org/#viewer-middle\")").int32Value == 1 else { throw Failure.message("Middle link did not open tab.") }
+            diagnostic("PASS middle link opened one destination tab")
         }
     }
     func closePinnedTab() -> Bool {
@@ -1261,7 +1378,14 @@ final class SafariView: NSView {
         window.makeFirstResponder(canvas)
     }
 
-    @objc private func displayDidRefresh(_ link: CADisplayLink) { hoverTick() }
+    @objc private func displayDidRefresh(_ link: CADisplayLink) {
+        hoverTick()
+        guard hover?.testing != true else { return }
+        let mouse = NSEvent.mouseLocation
+        let local = canvas.convert(window.convertPoint(fromScreen: mouse), from: nil)
+        canvas.updateMiddlePointer(at: local, overViewer: viewerHit && window.frame.contains(mouse) && window.isVisible && !window.isMiniaturized,
+                                   pressed: CGEventSource.buttonState(.hidSystemState, button: .center))
+    }
 
     func hoverTick() {
         guard active, let hover, window.isVisible, !window.isMiniaturized else { return }
