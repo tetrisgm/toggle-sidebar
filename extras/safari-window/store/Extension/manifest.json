@@ -8,7 +8,8 @@
   },
   "background": {
     "scripts": [
-      "background.js"
+      "background.js",
+      "edge-background.js"
     ]
   },
   "commands": {
@@ -35,5 +36,16 @@
   },
   "permissions": [
     "storage"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "edges.js"
+      ]
+    }
   ]
 }
