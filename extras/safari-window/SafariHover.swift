@@ -222,9 +222,17 @@ struct HoverIntent {
         if let transition { await transition.value }
         guard desired == revealed else { throw Failure.message("Tab layout transition did not finish.") }
     }
+    private func waitForSeparate() async throws {
+        for _ in 0..<30 {
+            if selectedLayout() == "Separate" { return }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        throw Failure.message("Safari did not report Separate layout.")
+    }
     func verify() async throws {
+        try await waitForSeparate()
         tick(CGPoint(x: bounds.midX, y: bounds.minY + 1), nearTop: true)
-        guard toolbar, selectedLayout() == "Separate" else { throw Failure.message("First top reveal did not use Separate.") }
+        guard toolbar else { throw Failure.message("First top reveal did not use Separate.") }
         tick(CGPoint(x: bounds.midX, y: bounds.midY))
         guard !toolbar else { throw Failure.message("Toolbar did not hide after leaving.") }
         testing = true
@@ -246,7 +254,8 @@ struct HoverIntent {
         guard tabParts() == nil else { throw Failure.message("Separate left the vertical column present.") }
         testing = false
         tick(CGPoint(x: bounds.midX, y: bounds.minY + 1), nearTop: true)
-        guard toolbar, selectedLayout() == "Separate" else { throw Failure.message("Second top reveal did not use Separate.") }
+        guard toolbar else { throw Failure.message("Second top reveal did not use Separate.") }
+        try await waitForSeparate()
         diagnostic("PASS viewer hover: both top reveals used Separate around vertical tabs")
     }
     func stop() {

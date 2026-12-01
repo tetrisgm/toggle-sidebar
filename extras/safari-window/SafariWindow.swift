@@ -1013,7 +1013,13 @@ final class SafariView: NSView {
         pointerDisplayLink = canvas.displayLink(target: self, selector: #selector(displayDidRefresh(_:)))
         pointerDisplayLink?.add(to: .main, forMode: .common)
         if CommandLine.arguments.contains("--verify-session"), !verifiedSession {
-            try await hover.verify(); verifiedSession = true
+            verifiedSession = true
+            do { try await hover.verify() }
+            catch { diagnostic("FAIL hover integration: \(error.localizedDescription)") }
+            if CommandLine.arguments.contains("--verify-address-session") {
+                do { try await verifyAddressInteraction(hover) }
+                catch { diagnostic("FAIL address integration: \(error.localizedDescription)") }
+            }
         }
         heartbeat = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -1036,6 +1042,87 @@ final class SafariView: NSView {
     }
     @objc func closeTabFromMenu() { _ = closePinnedTab() }
 
+    // Diagnostic mode calls the viewer's click handlers with local coordinates.
+    // Text goes directly to the focused test field, never to the global keyboard.
+    func verifyAddressInteraction(_ hover: SafariHover) async throws {
+        guard let id = canvas.targetWindowID, let app = safariApp, let browser = safariWindow else {
+            throw Failure.message("No pinned browser for address check.")
+        }
+        func script(_ body: String) throws -> NSAppleEventDescriptor {
+            var error: NSDictionary?
+            let result = NSAppleScript(source: "tell application id \"com.apple.Safari\"\nset w to window id \(id)\n" + body + "\nend tell")?.executeAndReturnError(&error)
+            guard error == nil, let result else { throw Failure.message("Test tab operation failed.") }
+            return result
+        }
+        func find(_ node: AXUIElement, _ depth: Int, _ filter: (AXUIElement, String) -> Bool) -> AXUIElement? {
+            guard depth < 14, let role = axValue(node, "AXRole") as? String, role != "AXWebArea" else { return nil }
+            if filter(node, role) { return node }
+            for child in axValue(node, "AXChildren") as? [AXUIElement] ?? [] {
+                if let result = find(child, depth + 1, filter) { return result }
+            }
+            return nil
+        }
+        func click(_ p: CGPoint) throws {
+            guard canvas.sourceRect.contains(p) else { throw Failure.message("Test point outside visible crop.") }
+            let r = canvas.imageRect, s = canvas.sourceRect
+            let local = CGPoint(x: r.minX + (p.x-s.minX)*r.width/s.width, y: r.minY + (p.y-s.minY)*r.height/s.height)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                guard let e = NSEvent.mouseEvent(with: type, location: canvas.convert(local, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1) else { throw Failure.message("Test event unavailable.") }
+                if type == .leftMouseDown { canvas.mouseDown(with: e) } else { canvas.mouseUp(with: e) }
+            }
+        }
+        let previous = try script("return index of current tab of w").int32Value
+        let count = try script("return count of tabs of w").int32Value
+        hover.testing = true
+        defer { hover.testing = false }
+        for populated in [true, false] {
+            let setup = populated ? " with properties {URL:\"https://example.com/\"}" : ""
+            _ = try script("set t to make new tab at end of tabs of w" + setup + "\nset current tab of w to t")
+            defer {
+                _ = try? script("if (count of tabs of w) is \(count+1) and (index of current tab of w) is \(count+1) then\nclose current tab of w\nset current tab of w to tab \(previous) of w\nend if")
+            }
+            try await Task.sleep(nanoseconds: 900_000_000)
+            canvas.showsToolbar = true
+            refreshToolbarCrop()
+            guard let field = find(browser, 0, { node, role in
+                guard ["AXTextField","AXComboBox"].contains(role), let p = pointOf(node), let z = sizeOf(node) else { return false }
+                return z.width > 50 && p.y < canvas.displayBounds.minY + canvas.chromeBottom
+            }), let p = pointOf(field), let z = sizeOf(field) else { throw Failure.message("No visible Safari address field.") }
+            try click(CGPoint(x:p.x+z.width/2,y:p.y+z.height/2))
+            try await Task.sleep(nanoseconds: 250_000_000)
+            guard axValue(field,"AXFocused") as? Bool == true else { throw Failure.message("Click did not focus Safari address field.") }
+            diagnostic("PASS address click populated=\(populated)")
+            var range = CFRange(location: 0, length: (axValue(field,"AXValue") as? String ?? "").utf16.count)
+            try axSet(field,"AXSelectedTextRange",AXValueCreate(.cfRange,&range)!)
+            try axSet(field,"AXSelectedText","wikipedia" as CFString)
+            try await Task.sleep(nanoseconds: 800_000_000)
+            guard (axValue(field,"AXValue") as? String ?? "").lowercased().contains("wikipedia") else { throw Failure.message("Address text was not entered.") }
+            diagnostic("PASS native address text populated=\(populated)")
+            var match: AXUIElement?
+            for _ in 0..<20 {
+                let windows = axValue(app,"AXWindows") as? [AXUIElement] ?? []
+                for w in windows {
+                    match = find(w,0,{ node,role in
+                        guard !["AXTextField","AXComboBox","AXWindow","AXToolbar"].contains(role), let pos = pointOf(node), let size = sizeOf(node), size.height > 0, size.height < 100, pos.y >= p.y+z.height, canvas.sourceRect.contains(pos) else { return false }
+                        return ["AXTitle","AXDescription","AXValue"].contains { (axValue(node,$0) as? String ?? "").lowercased().contains("wikipedia.org") }
+                    })
+                    if match != nil { break }
+                }
+                if match != nil { break }
+                try await Task.sleep(nanoseconds: 150_000_000)
+            }
+            guard let match, let mp = pointOf(match), let mz = sizeOf(match) else { throw Failure.message("No identifiable Wikipedia site suggestion.") }
+            try click(CGPoint(x:mp.x+mz.width/2,y:mp.y+mz.height/2))
+            var navigated = false
+            for _ in 0..<30 {
+                try await Task.sleep(nanoseconds: 150_000_000)
+                let host = URL(string: try script("return URL of current tab of w").stringValue ?? "")?.host ?? ""
+                if host == "wikipedia.org" || host.hasSuffix(".wikipedia.org") { navigated = true; break }
+            }
+            guard navigated else { throw Failure.message("Suggestion click did not navigate.") }
+            diagnostic("PASS site suggestion navigation populated=\(populated)")
+        }
+    }
     func closePinnedTab() -> Bool {
         guard active else { return false }
         canvas.refreshInputWindow()
