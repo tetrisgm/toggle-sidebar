@@ -23,13 +23,14 @@ struct HoverIntent {
     private var rowElements: [AXUIElement] = []
     private var intent = HoverIntent()
     private var desired = false
-    private var wantsIcons = false
+    var onIcons: ((Bool) -> Void)?
     private var showingIcons = false
     private var startPage = false
     private var pointerAtTop = false
     private var iconPreviewUntil: TimeInterval = 0
 
     func previewNewTab() {
+        if showingIcons { onIcons?(true) }
         iconPreviewUntil = ProcessInfo.processInfo.systemUptime + 2.5
         request(desired)
     }
@@ -204,53 +205,51 @@ struct HoverIntent {
         guard !stopped else { return }
         if !visible { rowRefresh?.cancel(); rowRefresh = nil }
         desired = visible
-        wantsIcons = (startPage || ProcessInfo.processInfo.systemUptime < iconPreviewUntil) && !pointerAtTop && !visible
-        guard transition == nil, (desired != revealed || wantsIcons != showingIcons) else { return }
+        let icons = (startPage || ProcessInfo.processInfo.systemUptime < iconPreviewUntil) && !pointerAtTop && !visible
+        if icons != showingIcons {
+            showingIcons = icons
+            onIcons?(icons)
+        }
+        guard transition == nil, desired != revealed else { return }
         transition = Task { @MainActor [self] in
             defer { transition = nil }
             do {
-                while !stopped && (desired != revealed || wantsIcons != showingIcons) {
+                while !stopped, desired != revealed {
                     try Task.checkCancellation()
-                    let show = desired, icons = wantsIcons
+                    let show = desired
                     if !show, let (_, splitter) = tabParts(), let width = axValue(splitter, "AXValue") as? Double, width > 80 {
                         try? String(Int(width)).write(to: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/safari-tabcol-width"), atomically: true, encoding: .utf8)
                     }
-                    if !(show || icons) || !(revealed || showingIcons) { try setLayout(show || icons ? "Vertical" : "Separate") }
-                    if show || icons {
+                    try setLayout(show ? "Vertical" : "Separate")
+                    if show {
                         let widthFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/safari-tabcol-width")
                         let width = max(120, Int((try? String(contentsOf: widthFile, encoding: .utf8)) ?? "240") ?? 240)
                         var ready = false
                         for _ in 0..<30 {
                             try Task.checkCancellation()
                             if let (tabs, splitter) = tabParts() {
-                                try axSet(splitter, "AXValue", NSNumber(value: icons ? 40 : width))
-                                if icons {
-                                    ready = (axValue(splitter, "AXValue") as? Double).map { $0 <= 80 } ?? false
-                                    if ready { break }
-                                } else { readRows(tabs) }
-                                if !icons && !rows.isEmpty { ready = true; break }
+                                try axSet(splitter, "AXValue", NSNumber(value: width))
+                                readRows(tabs)
+                                if !rows.isEmpty { ready = true; break }
                             }
                             try await Task.sleep(nanoseconds: 16_000_000)
                         }
                         guard ready else { throw Failure.message("Safari's vertical tab rows did not become ready.") }
-                    }
-                    if !show { rows = []; rowElements = []; shown = nil }
-                    showingIcons = icons
-                    if icons { diagnostic("viewer new tab icon strip ready") }
+                    } else { rows = []; rowElements = []; shown = nil }
                     revealed = show; diagnostic("viewer tabs \(show ? "shown" : "hidden") rows=\(rows.count)")
                 }
             } catch is CancellationError {
             } catch { onFailure?(error.localizedDescription); diagnostic("viewer hover error: \(error.localizedDescription)") }
         }
     }
-    func verifyIconStrip() throws {
-        guard showingIcons, let (_, splitter) = tabParts(), let width = axValue(splitter, "AXValue") as? Double,
-              width > 0, width <= 80 else { throw Failure.message("New tab did not show icon-only vertical tabs.") }
-        diagnostic("PASS native new tab icon column width=\(width)")
-    }
     func settle() async throws {
         if let transition { await transition.value }
-        guard desired == revealed && wantsIcons == showingIcons else { throw Failure.message("Tab layout transition did not finish.") }
+        guard desired == revealed else { throw Failure.message("Tab layout transition did not finish.") }
+    }
+    func verifyIconStrip() throws {
+        guard showingIcons, selectedLayout() == "Separate", tabParts() == nil else {
+            throw Failure.message("Icon preview changed Safari’s tab layout.")
+        }
     }
     private func waitForSeparate() async throws {
         for _ in 0..<30 {
@@ -303,6 +302,7 @@ struct HoverIntent {
         rowRefresh?.cancel(); rowRefresh = nil
         stopped = true; desired = false
         transition?.cancel(); transition = nil
+        onIcons?(false)
         setToolbar(false)
         if let savedLayout { try? setLayout(savedLayout) }
         rows = []; rowElements = []

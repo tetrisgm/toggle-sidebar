@@ -557,6 +557,7 @@ final class SafariView: NSView {
     var displaysAsleep = false
     var heartbeat: Timer?
     var pointerDisplayLink: CADisplayLink?
+    let tabPreview = TabPreview()
     var hover: SafariHover?
     var lastHitCheck: TimeInterval = 0
     var viewerHit = false
@@ -1048,6 +1049,12 @@ final class SafariView: NSView {
         try axSet(target, "AXMain", kCFBooleanTrue)
         let hover = SafariHover(window: target, app: app, bounds: bounds)
         self.hover = hover
+        hover.onIcons = { [weak self] visible in
+            guard let self else { return }
+            if visible, let id = canvas.targetWindowID {
+                tabPreview.show(in: canvas, windowID: id)
+            } else { tabPreview.removeFromSuperview() }
+        }
         canvas.willMiddleClickLink = { [weak self, weak hover] in
             guard let self, let hover, let id = self.canvas.targetWindowID else { return }
             func tabCount() -> Int32? {
@@ -1277,6 +1284,9 @@ final class SafariView: NSView {
             canvas.updateMiddlePointer(at:page,overViewer:true,pressed:false)
             guard let scrolled = pointOf(link), scrolled.y < origin.y - 2 else { throw Failure.message("Middle autoscroll did not move page.") }
             diagnostic("PASS middle autoscroll moved Safari content")
+            try await Task.sleep(nanoseconds: 350_000_000)
+            let stablePosition = pointOf(link)
+            let frameBeforePreview = canvas.displayBounds
             let point = local(CGPoint(x:scrolled.x+size.width/2,y:scrolled.y+size.height/2))
             hover.testing = false
             hover.tick(canvas.mapped(point))
@@ -1287,7 +1297,11 @@ final class SafariView: NSView {
             guard try script("return count of (tabs of w whose URL is \"https://example.org/#viewer-middle\")").int32Value == 1 else { throw Failure.message("Middle link did not open tab.") }
             try await hover.settle()
             try hover.verifyIconStrip()
-            diagnostic("PASS middle link opened one destination tab and showed icon strip")
+            guard tabPreview.superview === canvas, !tabPreview.arrangedSubviews.isEmpty,
+                  canvas.displayBounds == frameBeforePreview, pointOf(link) == stablePosition else {
+                throw Failure.message("Preview attached=\(tabPreview.superview === canvas), icons=\(tabPreview.arrangedSubviews.count), viewport=\(canvas.displayBounds == frameBeforePreview), before=\(String(describing: stablePosition)), after=\(String(describing: pointOf(link))).")
+            }
+            diagnostic("PASS middle-click preview visible with unchanged page link position and viewport")
             try await Task.sleep(nanoseconds: 2600_000_000)
             hover.refreshStartPage()
             try await hover.settle()
