@@ -1,5 +1,7 @@
 // Store only the originating Safari window and tab position. URLs, titles and page contents stay in Safari.
 const pending = new Set();
+const restoredWindows = new Set();
+let creatingRegular = 0;
 const originKey = id => "source-" + id;
 
 let modulePromise;
@@ -48,7 +50,15 @@ async function toggleWindow(tab) {
         () => browser.tabs.update(tab.id, { active: true }),
         () => browser.windows.update(originalId, { focused: true }),
         async function createCompact() { created = await create("popup"); },
-        async function createRegular() { created = await create("normal"); },
+        async function createRegular() {
+            creatingRegular++;
+            try {
+                created = await create("normal");
+                restoredWindows.add(created.id);
+            } finally {
+                creatingRegular--;
+            }
+        },
         async function checkMove() { return (await browser.tabs.get(tab.id)).windowId === created.id; },
         () => browser.tabs.move(tab.id, { windowId: created.id, index: 0 }),
         () => browser.storage.session.set({ [originKey(created.id)]: { windowId: source.id, index: tab.index } }),
@@ -61,8 +71,11 @@ async function toggleWindow(tab) {
     }
 }
 
-browser.windows.onRemoved.addListener(id => browser.storage.session.remove(originKey(id)));
-browser.action.onClicked.addListener(async tab => {
+browser.windows.onRemoved.addListener(id => {
+    restoredWindows.delete(id);
+    return browser.storage.session.remove(originKey(id));
+});
+async function toggleTab(tab) {
     if (!Number.isInteger(tab.id) || pending.has(tab.id)) return;
     pending.add(tab.id);
     try {
@@ -74,4 +87,6 @@ browser.action.onClicked.addListener(async tab => {
     } finally {
         pending.delete(tab.id);
     }
-});
+}
+
+browser.action.onClicked.addListener(toggleTab);

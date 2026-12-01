@@ -9,7 +9,8 @@
   "background": {
     "scripts": [
       "background.js",
-      "edge-background.js"
+      "edge-background.js",
+      "auto-window.js"
     ]
   },
   "commands": {
@@ -47,5 +48,9 @@
         "edges.js"
       ]
     }
-  ]
+  ],
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  }
 }

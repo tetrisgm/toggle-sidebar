@@ -21,7 +21,7 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
             await browser.tabs.create({ windowId, active: true });
             break;
         case "restore":
-            await toggleWindow(sender.tab);
+            await toggleTab(sender.tab);
             break;
     }
 });
