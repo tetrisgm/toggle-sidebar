@@ -139,6 +139,7 @@ final class SafariView: NSView {
     var targetWindowID: CGWindowID?
     var loggedInputRoutes = Set<CGEventType.RawValue>()
     var displayBounds = CGRect.zero { didSet { updateCrop() } }
+    var pageInset: CGFloat?
     var chromeBottom: CGFloat = 0
     var menuHeight: CGFloat = 0
     var addressEditing = false
@@ -147,7 +148,7 @@ final class SafariView: NSView {
     var toolbarProgress: CGFloat = 0
     var titleOffset: CGFloat = 0
     var sourceRect: CGRect {
-        let inset = min(chromeBottom, max(0, displayBounds.height - 1))
+        let inset = min(pageInset ?? chromeBottom, max(0, displayBounds.height - 1))
         return CGRect(x: displayBounds.minX, y: displayBounds.minY + (inset - toolbarProgress * (inset - min(menuHeight, inset))),
                       width: displayBounds.width, height: displayBounds.height - inset)
     }
@@ -1314,6 +1315,29 @@ final class SafariView: NSView {
             verifiedSession = true
             do { try await hover.verify() }
             catch { diagnostic("FAIL hover integration: \(error.localizedDescription)") }
+            if CommandLine.arguments.contains("--verify-sidebar-crop") {
+                hover.testing = true
+                hover.request(true)
+                try await Task.sleep(nanoseconds: 220_000_000)
+                hover.request(false)
+                hover.testing = false
+                hover.tick(nil)
+                hover.testing = true
+                try await Task.sleep(nanoseconds: 220_000_000)
+                // Simulate stale capture and overlay geometry after the animations settle.
+                canvas.pageInset = (canvas.pageInset ?? canvas.chromeBottom) + 30
+                let staleInset = canvas.pageInset
+                slidingTitle.isHidden = false
+                slidingTitle.setFrameOrigin(.zero)
+                refreshToolbarCrop()
+                sampleReveals(at: CACurrentMediaTime())
+                if let inset = canvas.pageInset, inset != staleInset, slidingTitle.isHidden, slidingTitle.frame.maxY <= 0,
+                   canvas.panelWidth == 0, canvas.titleOffset == 0,
+                   abs(canvas.sourceRect.minY - canvas.displayBounds.minY - inset) < 0.01 {
+                    diagnostic("PASS sidebar dismissal: crop starts at page inset \(inset), toolbar bottom \(canvas.chromeBottom)")
+                } else { diagnostic("FAIL sidebar dismissal crop") }
+                hover.testing = false
+            }
             if CommandLine.arguments.contains("--verify-address-session") || CommandLine.arguments.contains("--verify-tab-close") || CommandLine.arguments.contains("--verify-reopen") {
                 do { try await verifyAddressInteraction(hover) }
                 catch { diagnostic("FAIL address integration: \(error.localizedDescription)") }
@@ -1661,7 +1685,29 @@ final class SafariView: NSView {
            let position = pointOf(group), let size = sizeOf(group), size.height > 0 {
             canvas.menuHeight = max(0, position.y - canvas.displayBounds.minY)
             canvas.chromeBottom = max(0, position.y + size.height - canvas.displayBounds.minY)
-            if chromeAllowance == 0 { chromeAllowance = canvas.chromeBottom }
+        }
+        // The fullscreen toolbar group can extend below the top of Safari's page
+        // viewport. Use the browser scroll area, which stays fixed as the page scrolls.
+        func viewportTop(_ node: AXUIElement, depth: Int) -> CGFloat? {
+            guard depth < 6, let role = axValue(node, "AXRole") as? String else { return nil }
+            if role == "AXScrollArea" {
+                guard let p = pointOf(node), let size = sizeOf(node),
+                      abs(size.width - canvas.displayBounds.width) <= 2, size.height > 0 else { return nil }
+                let top = p.y - canvas.displayBounds.minY
+                return (0..<canvas.displayBounds.height).contains(top) ? top : nil
+            }
+            guard ["AXSplitGroup", "AXTabGroup", "AXGroup"].contains(role) else { return nil }
+            for child in axValue(node, "AXChildren") as? [AXUIElement] ?? [] {
+                if let top = viewportTop(child, depth: depth + 1) { return top }
+            }
+            return nil
+        }
+        if let split = children.first(where: { axValue($0, "AXRole") as? String == "AXSplitGroup" }),
+           let inset = viewportTop(split, depth: 0) {
+            canvas.pageInset = inset
+            chromeAllowance = inset
+        } else if chromeAllowance == 0 {
+            chromeAllowance = canvas.chromeBottom
         }
         canvas.updateCrop()
         scheduleViewportResize()
@@ -1691,9 +1737,14 @@ final class SafariView: NSView {
             canvas.titleOffset = title
             canvas.toolbarProgress = progress
             canvas.panelWidth = width
-            slidingTitle.setFrameOrigin(NSPoint(x: 0, y: title - titleHeight))
-            tabsScroll.setFrameOrigin(NSPoint(x: width - 240, y: 0))
         }
+        // AppKit may reposition a subview during resize even when the animation
+        // values are already settled. Compare against the actual view geometry.
+        let titleOrigin = NSPoint(x: 0, y: title - titleHeight)
+        if slidingTitle.frame.origin != titleOrigin { slidingTitle.setFrameOrigin(titleOrigin) }
+        if slidingTitle.isHidden != (title == 0) { slidingTitle.isHidden = title == 0 }
+        let panelOrigin = NSPoint(x: width - 240, y: 0)
+        if tabsScroll.superview != nil && tabsScroll.frame.origin != panelOrigin { tabsScroll.setFrameOrigin(panelOrigin) }
         if width == 0 && leftSlide.target == 0 && tabsScroll.superview != nil { tabsScroll.removeFromSuperview() }
     }
 
@@ -1913,7 +1964,7 @@ final class SafariView: NSView {
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
         canvas.addressEditing = false; canvas.ignoreAddressFocus = false
         chromeAllowance = 0
-        canvas.chromeBottom = 0; canvas.menuHeight = 0; canvas.showsToolbar = false; canvas.updateCrop()
+        canvas.pageInset = nil; canvas.chromeBottom = 0; canvas.menuHeight = 0; canvas.showsToolbar = false; canvas.updateCrop()
         leftSlide = RevealSlide(); toolbarSlide = RevealSlide(); titleSlide = RevealSlide()
         sampleReveals(at: CACurrentMediaTime())
         canvasBottom.constant = 0
