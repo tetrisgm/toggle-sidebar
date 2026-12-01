@@ -247,6 +247,17 @@ struct HoverIntent {
             if (axValue(rowElements[target], "AXValue") as? NSNumber)?.boolValue == true { selected = true; break }
             try await Task.sleep(nanoseconds: 25_000_000)
         }
+        let edge = CGPoint(x: bounds.minX, y: bounds.midY)
+        for _ in 0..<32 {
+            testing = false
+            tick(edge)
+            testing = true
+            try await Task.sleep(nanoseconds: 100_000_000)
+            guard desired, revealed, transition == nil else {
+                throw Failure.message("Tab column cycled with the pointer held at the left edge.")
+            }
+        }
+        diagnostic("PASS stationary leftmost pixel: tab column stayed open for 32 samples")
         if let original { select(original + 1) }
         guard selected else { throw Failure.message("Safari did not acknowledge Accessibility tab selection.") }
         diagnostic("PASS viewer hover: expanded \(rows.count) rows and selected tab \(target + 1)")

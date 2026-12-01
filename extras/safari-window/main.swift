@@ -118,6 +118,11 @@ if CommandLine.arguments.contains("--self-test-onboarding") {
             require(view.mapped(.zero) == CGPoint(x: 2560, y: top))
             require(view.mapped(CGPoint(x: 1200, y: 800)) == CGPoint(x: 3760, y: top + 800))
         }
+        view.displayBounds.size.height += 36
+        view.updateCrop()
+        require(view.imageRect.width < view.bounds.width && view.imageRect.minX == 0, "letterboxed tab column must touch the left edge")
+        require(view.captureLayer.frame == view.imageRect, "render and input frames differ")
+        require(view.mapped(CGPoint(x: 0, y: 400)).x == view.displayBounds.minX, "left edge missed Safari")
         view.targetPID = 42
         view.targetWindowID = 10
         func window(_ id: Int, _ pid: Int, _ frame: CGRect) -> [String: Any] {

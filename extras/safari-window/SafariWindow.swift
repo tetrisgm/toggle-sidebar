@@ -78,7 +78,7 @@ final class Frames: NSObject, SCStreamOutput {
             let newest = pendingImage
             pendingImage = nil
             pendingLock.unlock()
-            guard let layer = view?.layer else { return }
+            guard let layer = view?.captureLayer else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer.contents = newest
@@ -117,11 +117,17 @@ final class SafariView: NSView {
         return CGRect(x: displayBounds.minX, y: displayBounds.minY + (showsToolbar ? min(menuHeight, inset) : inset),
                       width: displayBounds.width, height: displayBounds.height - inset)
     }
+    let captureLayer = CALayer()
+    override func layout() {
+        super.layout()
+        updateCrop()
+    }
     func updateCrop() {
         guard displayBounds.height > 0 else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer?.contentsRect = CGRect(x: 0, y: (sourceRect.minY - displayBounds.minY) / displayBounds.height,
+        captureLayer.frame = imageRect
+        captureLayer.contentsRect = CGRect(x: 0, y: (sourceRect.minY - displayBounds.minY) / displayBounds.height,
                                      width: 1, height: sourceRect.height / displayBounds.height)
         CATransaction.commit()
     }
@@ -139,7 +145,7 @@ final class SafariView: NSView {
         guard sourceRect.width > 0, sourceRect.height > 0 else { return .zero }
         let scale = min(bounds.width / sourceRect.width, bounds.height / sourceRect.height)
         let size = CGSize(width: sourceRect.width * scale, height: sourceRect.height * scale)
-        return CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+        return CGRect(x: 0, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
     }
     func mapped(_ point: NSPoint) -> CGPoint {
         let rect = imageRect
@@ -242,7 +248,13 @@ final class SafariView: NSView {
             }
         }
     }
-    override func mouseMoved(with e: NSEvent) { postMouse(e, .mouseMoved, .left) }
+    override func mouseMoved(with e: NSEvent) {
+        let local = convert(e.locationInWindow, from: nil)
+        // The viewer handles edge dwell. Forwarding a move at Safari’s own
+        // fullscreen hot edge can also reveal its native sidebar.
+        if imageRect.contains(local), mapped(local).x - displayBounds.minX < 8 { return }
+        postMouse(e, .mouseMoved, .left)
+    }
     private var pendingDown: NSEvent?
     private var pendingPoint = CGPoint.zero
 
@@ -547,7 +559,8 @@ final class SafariView: NSView {
         controls.spacing = 10
         canvas.wantsLayer = true
         canvas.layer?.backgroundColor = NSColor.black.cgColor
-        canvas.layer?.contentsGravity = .resizeAspect
+        canvas.captureLayer.contentsGravity = .resize
+        canvas.layer?.addSublayer(canvas.captureLayer)
         canvas.isHidden = true
         for view in [controls!, canvas] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -1443,7 +1456,7 @@ final class SafariView: NSView {
             try? axSet(target, "AXPosition", positionValue(savedPosition))
         }
         safariWindow = nil; safariApp = nil
-        display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.layer?.contents = nil
+        display = nil; originalDisplays = [:]; active = false; stopButton.isEnabled = false; canvas.captureLayer.contents = nil
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
         canvas.addressEditing = false; canvas.ignoreAddressFocus = false
         chromeAllowance = 0
