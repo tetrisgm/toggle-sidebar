@@ -247,6 +247,29 @@ final class SafariView: NSView {
         }
         return nil
     }
+    // In compact layout the active tab contains the Smart Search field. A
+    // generic AXPress on its ancestor selects the tab without starting editing.
+    private func focusToolbarField(at point: CGPoint) -> Bool {
+        guard showsToolbar, let pinnedWindow,
+              point.y < displayBounds.minY + chromeBottom else { return false }
+        func field(in node: AXUIElement, depth: Int, insideToolbar: Bool) -> AXUIElement? {
+            guard depth < 16, let role = axValue(node, "AXRole") as? String,
+                  role != "AXWebArea", role != "AXScrollArea" else { return nil }
+            if insideToolbar, ["AXTextField", "AXComboBox"].contains(role),
+               let origin = pointOf(node), let size = sizeOf(node),
+               CGRect(origin: origin, size: size).contains(point) { return node }
+            for child in axValue(node, "AXChildren") as? [AXUIElement] ?? [] {
+                if let match = field(in: child, depth: depth + 1, insideToolbar: insideToolbar || role == "AXToolbar") { return match }
+            }
+            return nil
+        }
+        guard let element = field(in: pinnedWindow, depth: 0, insideToolbar: false),
+              axValue(element, "AXFocused") as? Bool != true,
+              AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else { return false }
+        addressEditing = true
+        ignoreAddressFocus = false
+        return true
+    }
     override func mouseDown(with e: NSEvent) {
         if e.modifierFlags.contains([.command, .option]) { window?.performDrag(with: e); return }
         let local = convert(e.locationInWindow, from: nil)
@@ -271,6 +294,7 @@ final class SafariView: NSView {
         }
         if let down = pendingDown {
             pendingDown = nil
+            if down.clickCount == 1, focusToolbarField(at: pendingPoint) { return }
             if let element = clickableElement(at: pendingPoint) {
                 let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
                 if result == .success || result == .cannotComplete { return }
