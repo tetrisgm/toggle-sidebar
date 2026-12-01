@@ -18,7 +18,14 @@ async function toggleWindow(tab) {
     const routing = await routingModule();
     let source, saved, originalId, created, count;
     let enteringCompact = false;
-    const create = type => browser.windows.create({ type, tabId: tab.id, incognito: source.incognito });
+    function create(type) {
+        const options = { type, tabId: tab.id, incognito: source.incognito };
+        const { left, top, width, height } = source;
+        if ([left, top, width, height].every(Number.isInteger) && width > 0 && height > 0) {
+            Object.assign(options, { left, top, width, height });
+        }
+        return browser.windows.create(options);
+    }
     // The order matches Step in rust/routing.rs. Each operation returns its observation to Rust.
     const operations = [
         async function inspect() {

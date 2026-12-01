@@ -4,7 +4,10 @@ const vm = require("node:vm");
 
 async function check(existingSource, honorsTabId, remainingTabs) {
     const tab = { id: 12, windowId: 3, index: 2 };
-    const windows = new Map([[3, { id: 3, type: "normal", incognito: false }]]);
+    const bounds = honorsTabId
+        ? { left: -950, top: 40, width: 950, height: 860 }
+        : { left: 960, top: 40, width: 950, height: 860 };
+    const windows = new Map([[3, { id: 3, type: "normal", incognito: false, ...bounds }]]);
     const storage = {};
     let clicked;
     let nextId = 4;
@@ -13,6 +16,7 @@ async function check(existingSource, honorsTabId, remainingTabs) {
         windows: {
             get: async id => { if (!windows.has(id)) throw Error("closed"); return windows.get(id); },
             create: async options => {
+                for (const [key, value] of Object.entries(bounds)) assert.equal(options[key], value);
                 const id = nextId++;
                 const window = { ...options, id };
                 windows.set(id, window);
