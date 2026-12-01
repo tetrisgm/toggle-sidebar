@@ -1306,7 +1306,7 @@ final class SafariView: NSView {
         hover.onToolbar = { [weak self] visible in
             self?.canvas.showsToolbar = visible
             self?.toolbarSlide.move(to: visible ? 1 : 0, at: CACurrentMediaTime())
-            if visible { self?.refreshToolbarCrop() }
+            self?.refreshToolbarCrop()
         }
         refreshToolbarCrop()
         pointerDisplayLink = canvas.displayLink(target: self, selector: #selector(displayDidRefresh(_:)))
@@ -1672,6 +1672,45 @@ final class SafariView: NSView {
             if role == "AXWebArea" || role == "AXWindow" { canvas.addressEditing = false }
         }
     }
+    private var toolbarFilterTask: Task<Void, Never>?
+    private var excludedToolbarID: CGWindowID?
+    private func updateToolbarFilter(_ group: AXUIElement, bounds: CGRect) {
+        guard let stream, let display, let pinnedID = canvas.targetWindowID, !bounds.isEmpty else { return }
+        let hide = !canvas.showsToolbar
+        var id: CGWindowID = 0
+        if hide {
+            _ = _AXUIElementGetWindow(group, &id)
+            if id == pinnedID || id == 0 {
+                // Fullscreen Safari attaches the toolbar to a separate window when
+                // the system menu bar drops down over the virtual display.
+                let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]] ?? []
+                id = windows.lazy.compactMap { item -> CGWindowID? in
+                    guard (item[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == self.canvas.targetPID,
+                          let n = (item[kCGWindowNumber as String] as? NSNumber)?.uint32Value, n != pinnedID,
+                          let raw = item[kCGWindowBounds as String] as? [String: Any],
+                          let frame = CGRect(dictionaryRepresentation: raw as CFDictionary),
+                          abs(frame.minY - bounds.minY) < 2, abs(frame.height - bounds.height) < 2,
+                          abs(frame.minX - bounds.minX) < 2, abs(frame.width - bounds.width) < 2 else { return nil }
+                    return n
+                }.first ?? 0
+            }
+        }
+        let wanted: CGWindowID? = id == 0 ? nil : id
+        guard excludedToolbarID != wanted, toolbarFilterTask == nil else { return }
+        toolbarFilterTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { toolbarFilterTask = nil }
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                guard !Task.isCancelled, self.stream === stream, let source = content.displays.first(where: { $0.displayID == display.displayID }) else { return }
+                let excluded = content.windows.filter { $0.windowID == wanted }
+                guard wanted == nil || !excluded.isEmpty else { return }
+                try await stream.updateContentFilter(SCContentFilter(display: source, excludingWindows: excluded))
+                excludedToolbarID = wanted
+                if canvas.showsToolbar == hide { refreshToolbarCrop() }
+            } catch { diagnostic("Toolbar capture filter update failed: \(error.localizedDescription)") }
+        }
+    }
     func refreshToolbarCrop() {
         guard let target = safariWindow else { return }
         // Safari may retain the AX toolbar group while its fullscreen toolbar
@@ -1683,6 +1722,7 @@ final class SafariView: NSView {
         if let group = children.first(where: { axValue($0, "AXRole") as? String == "AXGroup" &&
             (axValue($0, "AXChildren") as? [AXUIElement] ?? []).contains { axValue($0, "AXRole") as? String == "AXToolbar" } }),
            let position = pointOf(group), let size = sizeOf(group), size.height > 0 {
+            updateToolbarFilter(group, bounds: CGRect(origin: position, size: size))
             canvas.menuHeight = max(0, position.y - canvas.displayBounds.minY)
             canvas.chromeBottom = max(0, position.y + size.height - canvas.displayBounds.minY)
         }
@@ -1849,6 +1889,8 @@ final class SafariView: NSView {
         }
     }
     private func detachStream() {
+        toolbarFilterTask?.cancel()
+        excludedToolbarID = nil
         let previous = stream
         stream = nil
         previous?.stopCapture { _ in }
