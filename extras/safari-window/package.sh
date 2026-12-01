@@ -18,6 +18,8 @@ Minimalism for Safari — experimental preview
 3. Click each Enable button and approve the macOS permission request.
    If the app is missing from Settings, drag its icon from setup into the list,
    or click + and select Minimalism for Safari in Applications.
+   If macOS asks whether Minimalism can control Safari, choose Allow to enable tab switching.
+   You can review this under System Settings → Privacy & Security → Automation.
 4. Return to Minimalism for Safari. Setup continues when both permissions are ready.
    If macOS requests a relaunch, quit and reopen the app.
 

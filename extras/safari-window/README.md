@@ -7,7 +7,7 @@ Safari still has a full-screen Space on the virtual display; the physical displa
 
 ## Build and open
 
-Requires macOS 14 or later and the Xcode command line tools:
+The packaged app targets macOS 14 or later on Intel and Apple silicon. Only the developer building it needs Xcode command line tools and the signing identity:
 
 ```sh
 extras/safari-window/build.sh
@@ -42,6 +42,10 @@ Completed permission buttons disappear. After clicking an Enable button, setup c
 when both permissions are recognised. The app opens in its last position and opens your page in the minimal window by default.
 The app polls permission state while foregrounded and checks again on returning from Settings.
 It never grants access itself. A macOS-requested relaunch still requires reopening the app.
+
+On first use, allow the Automation request to control Safari. To recover from a denial, enable Safari under Minimalism for Safari in System Settings → Privacy & Security → Automation and open the minimal window again.
+
+The viewer uses private CoreGraphics interfaces for the virtual display. Apple requires public APIs for external TestFlight builds ([App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/)).
 
 The DMG is a development preview, not a public release. Signing, notarization and stapling must
 be completed for public distribution; packaging alone does not make it Gatekeeper-ready.

@@ -99,6 +99,7 @@ final class Frames: NSObject, SCStreamOutput {
     private let queue: DispatchQueue
     private var awaitingPresentation = false
     private var newestPixel: CVPixelBuffer?
+    private var metalNotificationPending = false
     let metal: MetalPresenter?
     init(queue: DispatchQueue, metal: MetalPresenter?) { self.queue = queue; self.metal = metal }
 
@@ -119,8 +120,19 @@ final class Frames: NSObject, SCStreamOutput {
         awaitingPresentation = true
         if let metal, metal.submit(pixel, completion: { [weak self] success in
             guard let self else { return }
-            if success { self.finish(nil) }
-            else { self.queue.async { self.presentImage(pixel) } }
+            self.queue.async {
+                if success {
+                    // Metal presents independently of AppKit. Keep accepting frames
+                    // even while the main thread is updating Safari controls.
+                    if !self.metalNotificationPending {
+                        self.metalNotificationPending = true
+                        self.finish(nil)
+                    }
+                    self.drain()
+                } else {
+                    self.presentImage(pixel)
+                }
+            }
         }) { return }
         presentImage(pixel)
     }
@@ -152,7 +164,10 @@ final class Frames: NSObject, SCStreamOutput {
                 CATransaction.commit()
                 onFrame?()
             }
-            queue.async { self.drain() }
+            queue.async {
+                if fallback == nil { self.metalNotificationPending = false }
+                else { self.drain() }
+            }
         }
     }
 }
@@ -1041,7 +1056,7 @@ final class SafariView: NSView {
             } catch {
                 diagnostic("ScreenCaptureKit permission request: \(error.localizedDescription)")
                 NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
-                status.stringValue = "Screen Recording denied. In Settings use + to add /Applications/Minimalism for Safari.app and enable it. Relaunch if macOS asks."
+                status.stringValue = "Screen Recording denied. In Settings use + to add this app from its installed location and enable it. Relaunch if macOS asks."
             }
         }
     }
