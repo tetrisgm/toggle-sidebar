@@ -24,8 +24,7 @@ extras/safari-window/build.sh "/tmp/Minimalism for Safari.app"
 
 The builder signs with `Developer ID Application: Ramine Darabiha (52WM463HR2)` from the login keychain.
 The signed prototype uses bundle identifier `local.toggle-sidebar.safari-viewer`; the earlier ad hoc
-test identifier is retired because macOS retained stale signing requirements for it. This is a local
-build, not a notarized release.
+test identifier is retired because macOS retained stale signing requirements for it. Use the release command below to notarize a direct-download beta.
 
 ## Installable disk image
 
@@ -47,10 +46,19 @@ It never grants access itself. A macOS-requested relaunch still requires reopeni
 
 On first use, allow the Automation request to control Safari. To recover from a denial, enable Safari under Minimalism for Safari in System Settings → Privacy & Security → Automation and open the minimal window again.
 
-The viewer uses private CoreGraphics interfaces for the virtual display. Apple requires public APIs for external TestFlight builds ([App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/)).
+## Direct-download beta
 
-The DMG is a development preview, not a public release. Signing, notarization and stapling must
-be completed for public distribution; packaging alone does not make it Gatekeeper-ready.
+With a Developer ID signing identity and a working notarytool Keychain profile, run the following from the repository root. Supply a new output directory.
+
+```sh
+extras/safari-window/release.sh YOUR_KEYCHAIN_PROFILE "$HOME/Downloads/Minimalism-beta"
+```
+
+Share the DMG. The output directory also contains its SHA-256 checksum and Apple’s notarization receipts. The script builds for Intel and Apple silicon, tests onboarding and input mapping, staples the app and disk image, and assesses the image with Gatekeeper.
+
+## TestFlight and the Mac App Store
+
+The current virtual display and Space management use undocumented CoreGraphics interfaces. An external TestFlight beta goes through Beta App Review. A Store candidate needs a supported implementation of the window experience, a working App Sandbox configuration and explicit consent before enabling launch at login. Verify Safari control, input forwarding and capture in that sandbox before investing in Store packaging. [App Review Guidelines §§2.4.5 and 2.5.1](https://developer.apple.com/app-store/review/guidelines/)
 
 ## Try it
 

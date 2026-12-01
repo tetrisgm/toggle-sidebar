@@ -26,8 +26,7 @@ Minimalism for Safari — experimental preview
 The menu-bar icon lets you show the window, switch the minimal window on or off, or turn off Automatically Use with Safari.
 Command-period restores Safari. Command-Q restores Safari and quits.
 
-This preview is signed locally, but is not a notarized public release.
-It uses experimental virtual-display interfaces. See the project README for limits.
+Requires macOS 14 or later. The virtual display is temporary. To return your windows to Safari, quit Minimalism from the menu bar.
 HELP
 hdiutil create -quiet -volname 'Minimalism for Safari' -srcfolder "$STAGE" -format UDZO "$OUT"
 print "Packaged: $OUT"
