@@ -36,7 +36,7 @@ extras/safari-window/package.sh "/tmp/Minimalism for Safari Preview.app" "/tmp/M
 
 Open the DMG, drag the app to Applications, and launch that installed copy. Setup disables
 permission requests outside `/Applications` or the user's Applications folder to avoid granting
-access to a temporary build. The setup screen explains both permissions and offers a draggable
+access to a temporary build. Select **Get Started** on the welcome screen. Setup explains both permissions and offers a draggable
 app icon for Settings panes that accept app files; the + button is the fallback.
 Completed permission buttons disappear. After clicking an Enable button, setup continues automatically
 when both permissions are recognised. The app opens in its last position and opens your page in the minimal window by default.
@@ -53,12 +53,12 @@ be completed for public distribution; packaging alone does not make it Gatekeepe
 ## Try it
 
 1. Open Minimalism for Safari. It uses the front Safari window or opens one if needed.
-2. In Minimalism for Safari, use **Enable Screen Recording** and **Enable Accessibility**.
+2. Select **Get Started**, then use **Enable Screen Recording** and **Enable Accessibility**.
    The buttons request access and open the relevant System Settings pane when needed. Approve access yourself;
    the app does not grant permissions or change security settings.
    Each permission button disappears after access is recognised, including when returning from Settings.
 3. Setup continues after both approvals. If macOS requires a relaunch, quit and reopen Minimalism for Safari, to continue.
-4. The same window becomes borderless. In the menu bar, **Use Minimal Window** switches the current session on or off. Turn off **Enable on Launch** to start with the **Open in Minimalism** button instead. **Show Minimalism for Safari** brings the window back. Test clicking, typing, scrolling, and moving toward the top edge.
+4. The same window becomes borderless. In the menu bar, **Use Minimal Window** switches the current session on or off. Turn off **Enable on Launch** to start with the welcome screen instead. **Show Minimalism for Safari** brings the window back. Test clicking, typing, scrolling, and moving toward the top edge.
 5. The viewer includes native hover controls: the left edge reveals a scrollable list of Safari tabs and slides the page to the right.
    The viewer clips the right edge until the list closes. Safari stays in Separate layout. It reads Safari’s reveal zone, delay and movement tolerance from `~/.config/edge-sidebar.json`
    (current defaults: 75 px, 40 ms and 8 px). Opening the list preserves the active tab. Move vertically to another row or click a row to switch tabs.

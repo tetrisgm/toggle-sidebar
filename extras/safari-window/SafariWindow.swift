@@ -707,6 +707,46 @@ final class SafariView: NSView {
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
 }
 
+// A borderless reading window over a landscape, drawn at the display scale.
+private final class WelcomeArtwork: NSView {
+    override var intrinsicContentSize: NSSize { NSSize(width: 400, height: 150) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let frame = bounds.insetBy(dx: 1, dy: 1)
+        NSBezierPath(roundedRect: frame, xRadius: 18, yRadius: 18).addClip()
+        func color(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> NSColor {
+            NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
+        }
+        NSGradient(starting: color(0.96, 0.73, 0.59), ending: color(0.39, 0.49, 0.72))?.draw(in: frame, angle: 80)
+        let w = frame.width, h = frame.height
+        color(1, 0.89, 0.72).setFill()
+        NSBezierPath(ovalIn: NSRect(x: w * 0.68, y: h * 0.55, width: 30, height: 30)).fill()
+        func ridge(height: CGFloat, bend: CGFloat, fill: NSColor) {
+            let path = NSBezierPath()
+            path.move(to: .zero)
+            path.line(to: NSPoint(x: 0, y: height))
+            path.curve(to: NSPoint(x: w, y: h * 0.28), controlPoint1: NSPoint(x: w * 0.33, y: height + bend), controlPoint2: NSPoint(x: w * 0.64, y: height - bend))
+            path.line(to: NSPoint(x: w, y: 0))
+            path.close()
+            fill.setFill()
+            path.fill()
+        }
+        ridge(height: h * 0.46, bend: 55, fill: color(0.43, 0.43, 0.57))
+        ridge(height: h * 0.21, bend: -49, fill: color(0.19, 0.25, 0.35))
+        let page = NSRect(x: w * 0.19, y: h * 0.17, width: w * 0.42, height: h * 0.68)
+        color(1, 0.98, 0.94).setFill()
+        NSBezierPath(roundedRect: page, xRadius: 7, yRadius: 7).fill()
+        let x = page.minX + 20, top = page.maxY - 23
+        for (i, fraction) in [0.50, 0.77, 0.72, 0.79, 0.43].enumerated() {
+            (i == 0 ? color(0.23, 0.25, 0.31) : color(0.76, 0.75, 0.73)).setFill()
+            let y = top - CGFloat(i) * 9 - (i == 0 ? 0 : 7)
+            NSBezierPath(roundedRect: NSRect(x: x, y: y, width: (page.width - 40) * fraction, height: i == 0 ? 6 : 2), xRadius: 1, yRadius: 1).fill()
+        }
+    }
+}
+
 @MainActor final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, SCStreamDelegate {
     var window: ViewerWindow!
     var controls: NSStackView!
@@ -715,6 +755,9 @@ final class SafariView: NSView {
     var screenAccessConfirmed = false
     var permissionTimer: Timer?
     var continueAfterPermissions = false
+    private var showingSetup = false
+    private let artwork = WelcomeArtwork()
+    private let headline = NSTextField(labelWithString: "A little more room to focus.")
     var permissionRequestRunning = false
     var installed: Bool {
         let path = Bundle.main.bundleURL.resolvingSymlinksInPath().path
@@ -726,7 +769,7 @@ final class SafariView: NSView {
     private let enableItem = NSMenuItem()
     private let autoItem = NSMenuItem()
     private var automatic: Bool { UserDefaults.standard.object(forKey: "AutoPinSafari") as? Bool ?? true }
-    private let blurb = NSTextField(wrappingLabelWithString: "Browse with just the page in a resizable window. Move to the top for the address bar or to the left for tabs. Minimalism uses a temporary display behind the scenes and restores your Safari window when you’re done.")
+    private let blurb = NSTextField(wrappingLabelWithString: "Keep the page in view. Move to the left for your tabs or to the top for the address bar. When you move away, it’s just you and the page.")
     private var windowReady = false
     private func initialFrame() -> CGRect {
         let saved = UserDefaults.standard.string(forKey: "PinnedViewerFrame").map(NSRectFromString)
@@ -826,7 +869,7 @@ final class SafariView: NSView {
         let content = window.contentView!
         screenPermission = NSButton(title: "Enable Screen Recording", target: self, action: #selector(requestScreenPermission))
         accessibilityPermission = NSButton(title: "Enable Accessibility", target: self, action: #selector(requestAccessibilityPermission))
-        startButton.target = self; startButton.action = #selector(start)
+        startButton.target = self; startButton.action = #selector(beginBrowsing)
         stopButton.target = self; stopButton.action = #selector(stop); stopButton.isEnabled = false
         func permissionRow(_ title: String, detail: String, symbol: String, button: NSButton) -> NSStackView {
             let glyph = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!)
@@ -882,10 +925,16 @@ final class SafariView: NSView {
         status.textColor = .secondaryLabelColor
         blurb.alignment = .center
         blurb.preferredMaxLayoutWidth = 440
-        controls = NSStackView(views: [blurb, permissionRows, dragHelp, status, startButton])
+        headline.font = .systemFont(ofSize: 34, weight: .semibold)
+        blurb.font = .systemFont(ofSize: 15)
+        blurb.textColor = .secondaryLabelColor
+        startButton.bezelColor = .controlAccentColor
+        controls = NSStackView(views: [artwork, headline, blurb, permissionRows, dragHelp, status, startButton])
         controls.orientation = .vertical
         controls.alignment = .centerX
-        controls.spacing = 10
+        controls.spacing = 12
+        controls.setCustomSpacing(20, after: artwork)
+        controls.setCustomSpacing(20, after: blurb)
         // The viewer has a black canvas even when macOS uses its light appearance.
         let sidebarAppearance = NSAppearance(named: .darkAqua)
         tabsScroll.appearance = sidebarAppearance
@@ -926,7 +975,7 @@ final class SafariView: NSView {
         NSLayoutConstraint.activate([
             controls.centerXAnchor.constraint(equalTo: content.centerXAnchor),
             controls.centerYAnchor.constraint(equalTo: content.centerYAnchor),
-            controls.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -60),
+            controls.widthAnchor.constraint(equalToConstant: 520),
             permissionRows.widthAnchor.constraint(equalTo: controls.widthAnchor),
             status.widthAnchor.constraint(equalTo: controls.widthAnchor),
             canvas.leadingAnchor.constraint(equalTo: content.leadingAnchor),
@@ -968,7 +1017,7 @@ final class SafariView: NSView {
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { if NSApp.isActive { self?.updatePermissionControls() } }
         }
-        window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        if !CommandLine.arguments.contains("--self-test-onboarding") { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
         for number in [SIGTERM, SIGINT] {
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
@@ -976,9 +1025,8 @@ final class SafariView: NSView {
             source.resume(); signalSources.append(source)
         }
         if installed && !CommandLine.arguments.contains("--self-test-onboarding") &&
-            (automatic || CommandLine.arguments.contains("--verify-session")) {
-            continueAfterPermissions = true
-            updatePermissionControls()
+            ((automatic && UserDefaults.standard.string(forKey: "PinnedViewerFrame") != nil) || CommandLine.arguments.contains("--verify-session")) {
+            if CGPreflightScreenCaptureAccess() && AXIsProcessTrusted() { beginBrowsing() }
         }
         if CommandLine.arguments.contains("--verify-menu-cycle") { Task { await verifyMenuCycle() } }
         diagnostic("viewer window ready id=\(window.windowNumber) visible=\(window.isVisible)")
@@ -996,8 +1044,28 @@ final class SafariView: NSView {
         guard active, window.windowNumber == number, window.frame == original, enableItem.state == .on else { diagnostic("FAIL menu re-enable or placement"); return }
         diagnostic("PASS automatic launch and menu off/on in one window at \(NSStringFromRect(original))")
     }
+    @objc func beginBrowsing() {
+        showingSetup = true
+        continueAfterPermissions = installed && !CommandLine.arguments.contains("--self-test-onboarding")
+        updatePermissionControls()
+    }
+
     func updatePermissionControls() {
         guard screenPermission != nil else { return }
+        artwork.isHidden = showingSetup
+        headline.stringValue = showingSetup ? "Set up Minimalism" : "A little more room to focus."
+        blurb.isHidden = showingSetup
+        startButton.title = showingSetup ? "Open in Minimalism" : "Get Started"
+        if !showingSetup {
+            permissionRows.isHidden = true
+            dragHelp.isHidden = true
+            status.isHidden = true
+            enableItem.state = .off
+            enableItem.isEnabled = installed && !busy
+            startButton.isHidden = false
+            startButton.isEnabled = true
+            return
+        }
         screenAccessConfirmed = screenAccessConfirmed || CGPreflightScreenCaptureAccess()
         screenPermission.isHidden = screenAccessConfirmed
         accessibilityPermission.isHidden = AXIsProcessTrusted()
@@ -1031,7 +1099,7 @@ final class SafariView: NSView {
     }
     @objc private func toggleViewer() {
         if active { stop() }
-        else { showViewer(); continueAfterPermissions = true; updatePermissionControls() }
+        else { showViewer(); beginBrowsing() }
     }
     @objc private func toggleAutomatic() {
         let enabled = !automatic
@@ -1041,7 +1109,7 @@ final class SafariView: NSView {
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showViewer()
-        if !flag && automatic && !busy && !active { continueAfterPermissions = true; updatePermissionControls() }
+        if !flag && showingSetup && automatic && !busy && !active { beginBrowsing() }
         return false
     }
     func applicationDidBecomeActive(_ notification: Notification) { updatePermissionControls() }
@@ -2459,6 +2527,7 @@ final class SafariView: NSView {
         enableItem.isEnabled = false
         startTask = Task { @MainActor in
             await restore()
+            if lastFailure == nil { showingSetup = false }
             status.stringValue = lastFailure ?? "Safari restored. The temporary display has been removed."
             busy = false
             updatePermissionControls()
@@ -2511,6 +2580,7 @@ final class SafariView: NSView {
         window.setFrame(hostFrame, display: true)
         canvas.isHidden = true
         controls.isHidden = false
+        if lastFailure == nil && !busy { showingSetup = false }
         updatePermissionControls()
     }
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {

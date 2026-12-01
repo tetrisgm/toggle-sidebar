@@ -59,6 +59,9 @@ if CommandLine.arguments.contains("--self-test-visual-chrome") {
         let delegate = App()
         app.setActivationPolicy(.regular)
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        require(delegate.startButton.title == "Get Started" && !delegate.startButton.isHidden && delegate.permissionRows.isHidden && delegate.dragHelp.isHidden, "welcome should introduce the product before permissions")
+        // Run from a staged bundle so Get Started cannot move a real Safari window.
+        delegate.startButton.performClick(nil)
         require(delegate.screenPermission.isHidden == (delegate.screenAccessConfirmed || CGPreflightScreenCaptureAccess()), "screen permission state mismatch")
         require(delegate.accessibilityPermission.isHidden == AXIsProcessTrusted(), "accessibility state mismatch")
         let ready = delegate.installed && delegate.screenPermission.isHidden && delegate.accessibilityPermission.isHidden
