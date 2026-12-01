@@ -54,8 +54,12 @@ final class Frames: NSObject, SCStreamOutput {
     weak var view: SafariView?
     var onFrame: (() -> Void)?
     private var samples = 0
-    private let pendingLock = NSLock()
-    private var pendingImage: CGImage?
+    // Producer state is confined to the serial capture callback queue.
+    private let queue: DispatchQueue
+    private var awaitingPresentation = false
+    private var newestPixel: CVPixelBuffer?
+    init(queue: DispatchQueue) { self.queue = queue }
+
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
         samples += 1
         if samples <= 3 { diagnostic("sample \(samples) valid=\(buffer.isValid) image=\(buffer.imageBuffer != nil)") }
@@ -65,25 +69,31 @@ final class Frames: NSObject, SCStreamOutput {
         present(pixel)
     }
     func present(_ pixel: CVPixelBuffer) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        if awaitingPresentation {
+            newestPixel = pixel
+            return
+        }
         var image: CGImage?
-        guard VTCreateCGImageFromCVPixelBuffer(pixel, options: nil, imageOut: &image) == noErr, let cg = image else { return }
-        pendingLock.lock()
-        let needsUpdate = pendingImage == nil
-        pendingImage = cg
-        pendingLock.unlock()
-        guard needsUpdate else { return }
+        guard VTCreateCGImageFromCVPixelBuffer(pixel, options: nil, imageOut: &image) == noErr,
+              let image else { return }
+        awaitingPresentation = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            pendingLock.lock()
-            let newest = pendingImage
-            pendingImage = nil
-            pendingLock.unlock()
-            guard let layer = view?.captureLayer else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer.contents = newest
-            CATransaction.commit()
-            onFrame?()
+            if let layer = view?.captureLayer {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                layer.contents = image
+                CATransaction.commit()
+                onFrame?()
+            }
+            queue.async { [self] in
+                self.awaitingPresentation = false
+                if let newestPixel = self.newestPixel {
+                    self.newestPixel = nil
+                    self.present(newestPixel)
+                }
+            }
         }
     }
 }
@@ -642,7 +652,7 @@ final class SafariView: NSView {
     let stopButton = NSButton(title: "Restore Safari", target: nil, action: nil)
     let canvas = SafariView()
     var displayCapture: SidebarDisplayCapture?
-    let frames = Frames()
+    lazy var frames = Frames(queue: frameQueue)
     private var promotion: Task<Void, Never>?
     private var promotedFrames: Frames?
     private var retryCaptureAfter: TimeInterval = 0
@@ -1937,8 +1947,10 @@ final class SafariView: NSView {
                     let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
                     return try await Task.detached(priority: .utility) { [labels, samples] in
                         var faults = Set<ChromeFault>()
-                        let horizontal = try VisualChrome.words(image, region: CGRect(x: 0, y: 0, width: size.width, height: min(160, size.height)))
-                        if VisualChrome.displaced(topLabels, observed: horizontal, hidden: !top, horizontal: true) { faults.insert(.top) }
+                        if topLabels.count >= 2 {
+                            let horizontal = try VisualChrome.words(image, region: CGRect(x: 0, y: 0, width: size.width, height: min(160, size.height)))
+                            if VisualChrome.displaced(topLabels, observed: horizontal, hidden: !top, horizontal: true) { faults.insert(.top) }
+                        }
                         if !labels.isEmpty {
                             let vertical = try VisualChrome.words(image, region: CGRect(x: 0, y: 0, width: min(280, size.width), height: min(600, size.height)), leadingEdge: true)
                             if CommandLine.arguments.contains("--verify-visual-chrome"), panel {
@@ -1947,16 +1959,18 @@ final class SafariView: NSView {
                             }
                             if VisualChrome.displaced(labels, observed: vertical, hidden: !panel, horizontal: false) { faults.insert(.left) }
                         }
-                        if samples.count >= 3 && (panel || icons) && samples.filter({ $0.matches(image, offset: 0) }).count < 3 {
+                        guard samples.count >= 3, !faults.contains(.left) else { return faults }
+                        func threeIconsMatch(dx: CGFloat = 0, dy: CGFloat = 0) -> Bool {
+                            samples.lazy.filter { $0.matches(image, offset: dy, dx: dx) }.prefix(3).count == 3
+                        }
+                        if panel || icons {
+                            if threeIconsMatch() { return faults }
                             for dx in stride(from: -48, through: 64, by: 2) where abs(dx) >= 12 {
-                                if samples.filter({ $0.matches(image, offset: 0, dx: CGFloat(dx)) }).count >= 3 { faults.insert(.left); break }
+                                if threeIconsMatch(dx: CGFloat(dx)) { faults.insert(.left); return faults }
                             }
                         }
                         for offset in stride(from: -56, through: 56, by: 2) where (!panel && !icons) || abs(offset) >= 12 {
-                            if samples.filter({ $0.matches(image, offset: CGFloat(offset)) }).count >= 3 &&
-                                ((!panel && !icons) || samples.filter({ $0.matches(image, offset: 0) }).count < 3) {
-                                faults.insert(.left); break
-                            }
+                            if threeIconsMatch(dy: CGFloat(offset)) { faults.insert(.left); break }
                         }
                         return faults
                     }.value
@@ -2179,7 +2193,7 @@ final class SafariView: NSView {
                 guard !Task.isCancelled, self.display === display,
                       let screen = content.displays.first(where: { $0.displayID == display.displayID }) else { return }
                 let bounds = canvas.displayBounds
-                let output = Frames()
+                let output = Frames(queue: frameQueue)
                 output.view = canvas
                 var ready = false
                 output.onFrame = { ready = true }
@@ -2286,6 +2300,7 @@ final class SafariView: NSView {
                 let requested = viewportSize(captureSize)
                 guard active, !window.inLiveResize, requested != canvas.displayBounds.size else { return }
                 let previous = canvas.displayBounds
+                let previousInset = calibratedPageInset
                 do {
                     try await applyViewport(requested)
                 } catch {
@@ -2294,6 +2309,11 @@ final class SafariView: NSView {
                           CGDisplayBounds(display.displayID).origin == previous.origin,
                           originalDisplays.allSatisfy({ activeDisplays()[$0.key] == $0.value }) else { throw error }
                     try await applyViewport(previous.size)
+                    if let previousInset {
+                        calibratedPageInset = previousInset
+                        canvas.pageInset = previousInset
+                        canvas.updateCrop()
+                    }
                     let top = NSPoint(x: window.frame.minX, y: window.frame.maxY)
                     window.setContentSize(NSSize(width: previous.width, height: previous.height - chromeAllowance))
                     window.setFrameTopLeftPoint(top)
