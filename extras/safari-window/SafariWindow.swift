@@ -422,10 +422,73 @@ final class SafariView: NSView {
         scrollMarker.removeFromSuperlayer()
         scrollAnchor = nil
     }
+    var closeLeftTab: ((CGPoint) -> Bool)?
+    private lazy var topClose: NSButton = {
+        let button = NSButton(image: NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close tab")!, target: self, action: #selector(closeHoveredTab))
+        button.isBordered = false
+        button.toolTip = "Close tab"
+        return button
+    }()
+    private var hoveredTab: AXUIElement?
+    private var topRows: [(AXUIElement, CGRect)] = []
+    private var nextTabRead: TimeInterval = 0
+    func horizontalTabs() -> [(AXUIElement, CGRect)] {
+        guard let pinnedWindow else { return [] }
+        for group in axValue(pinnedWindow, "AXChildren") as? [AXUIElement] ?? [] where axValue(group, "AXRole") as? String == "AXGroup" {
+            for bar in axValue(group, "AXChildren") as? [AXUIElement] ?? [] where (axValue(bar, "AXIdentifier") as? String)?.hasPrefix("TabBar?") == true {
+                let children = axValue(bar, "AXChildren") as? [AXUIElement] ?? []
+                return children.filter { axValue($0, "AXSubrole") as? String == "AXTabButton" }.map { tab in
+                    (tab, CGRect(origin: pointOf(tab) ?? .zero, size: sizeOf(tab) ?? .zero))
+                }
+            }
+        }
+        return []
+    }
+    func updateTopClose(at local: CGPoint?) {
+        guard let local, showsToolbar, imageRect.contains(local),
+              mapped(local).y < displayBounds.minY + chromeBottom else {
+            hoveredTab = nil
+            topClose.removeFromSuperview()
+            nextTabRead = 0
+            return
+        }
+        let now = CACurrentMediaTime()
+        if now >= nextTabRead {
+            topRows = horizontalTabs()
+            nextTabRead = now + 0.35
+        }
+        guard topRows.count > 1, let (tab, rect) = topRows.first(where: { $0.1.contains(mapped(local)) }) else {
+            hoveredTab = nil
+            topClose.removeFromSuperview()
+            return
+        }
+        hoveredTab = tab
+        let scale = imageRect.width / sourceRect.width
+        let side = min(18, rect.width * scale, rect.height * scale)
+        topClose.frame = CGRect(x: imageRect.minX + (rect.minX - sourceRect.minX) * scale,
+                                y: imageRect.minY + (rect.midY - sourceRect.minY) * scale - side / 2,
+                                width: side, height: side)
+        if topClose.superview == nil { addSubview(topClose) }
+    }
+    @objc func closeHoveredTab() {
+        guard let tab = hoveredTab, let id = targetWindowID else { return }
+        let rows = horizontalTabs()
+        if let index = rows.firstIndex(where: { CFEqual($0.0, tab) }) {
+            _ = closeSafariTab(windowID: id, index: index + 1, count: rows.count)
+        }
+        updateTopClose(at: nil)
+    }
     var willMiddleClickLink: (() -> Void)?
     func beginMiddle(at local: CGPoint) {
-        guard inputEnabled, imageRect.contains(local), !middleHeld else { return }
+        guard inputEnabled, !middleHeld else { return }
         middleHeld = true
+        if closeLeftTab?(local) == true { return }
+        guard imageRect.contains(local) else { return }
+        if showsToolbar, mapped(local).y < displayBounds.minY + chromeBottom {
+            nextTabRead = 0
+            updateTopClose(at: local)
+            if hoveredTab != nil { closeHoveredTab(); return }
+        }
         if scrollAnchor != nil { stopAutoScroll(); return }
         let point = mapped(local)
         let role = middleRole(at: point)
@@ -1140,6 +1203,11 @@ final class SafariView: NSView {
 
             }
         }
+        canvas.closeLeftTab = { [weak self] point in
+            guard let self else { return false }
+            if tabsScroll.superview != nil, tabsScroll.frame.contains(point) { return expandedTabs.closeAt(point, in: canvas) }
+            return tabPreview.superview != nil && tabPreview.closeAt(point, in: canvas)
+        }
         canvas.willMiddleClickLink = { [weak self, weak hover] in
             guard let self, let hover, let id = self.canvas.targetWindowID else { return }
             func tabCount() -> Int32? {
@@ -1222,7 +1290,7 @@ final class SafariView: NSView {
             verifiedSession = true
             do { try await hover.verify() }
             catch { diagnostic("FAIL hover integration: \(error.localizedDescription)") }
-            if CommandLine.arguments.contains("--verify-address-session") {
+            if CommandLine.arguments.contains("--verify-address-session") || CommandLine.arguments.contains("--verify-tab-close") {
                 do { try await verifyAddressInteraction(hover) }
                 catch { diagnostic("FAIL address integration: \(error.localizedDescription)") }
             }
@@ -1282,6 +1350,62 @@ final class SafariView: NSView {
         let count = try script("return count of tabs of w").int32Value
         hover.testing = true
         defer { hover.testing = false }
+        if CommandLine.arguments.contains("--verify-tab-close") {
+            let url = "about:blank#close-test-" + UUID().uuidString
+            let originalToolbar = canvas.showsToolbar, originalProgress = canvas.toolbarProgress
+            defer {
+                _ = try? script("repeat with t in (tabs of w whose URL is \"\(url)\")\nclose t\nend repeat")
+                canvas.updateTopClose(at: nil)
+                canvas.showsToolbar = originalToolbar
+                canvas.toolbarProgress = originalProgress
+                canvas.updateCrop()
+            }
+            for mode in ["left button", "left middle", "top button", "top middle"] {
+                _ = try script("make new tab at end of tabs of w with properties {URL:\"\(url)\"}\nset current tab of w to tab \(previous) of w")
+                try await Task.sleep(nanoseconds: 300_000_000)
+                guard try script("return URL of last tab of w").stringValue == url else { throw Failure.message("Disposable tab missing.") }
+                if mode.hasPrefix("left") {
+                    let host = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: CGFloat(count + 1) * 32 + 20))
+                    let list = TabPreview()
+                    list.show(in: host, windowID: id, expanded: true)
+                    host.layoutSubtreeIfNeeded()
+                    guard let row = list.arrangedSubviews.last as? NSButton, row.tag == count + 1,
+                          let close = row.subviews.compactMap({ $0 as? NSButton }).first else { throw Failure.message("Missing row close control.") }
+                    if mode == "left button" {
+                        let point = list.convert(NSPoint(x: close.bounds.midX, y: close.bounds.midY), from: close)
+                        guard list.hitTest(host.convert(point, from: list)) === close else { throw Failure.message("Row intercepted close button.") }
+                        close.performClick(nil)
+                    }
+                    else {
+                        let pt = host.convert(NSPoint(x: row.frame.midX, y: row.frame.midY), from: list)
+                        guard list.closeAt(pt, in: host) else { throw Failure.message("Left middle hit missed.") }
+                    }
+                } else {
+                    canvas.showsToolbar = true
+                    canvas.toolbarProgress = 1
+                    refreshToolbarCrop()
+                    let rows = canvas.horizontalTabs()
+                    guard rows.count == count + 1, let rect = rows.last?.1, rect.width > 0 else { throw Failure.message("Disposable top tab unavailable.") }
+                    let r = canvas.imageRect, src = canvas.sourceRect
+                    let local = CGPoint(x: r.minX + (rect.midX-src.minX)*r.width/src.width, y: r.minY + (rect.midY-src.minY)*r.height/src.height)
+                    if mode == "top button" {
+                        canvas.updateTopClose(at: local)
+                        guard let button = canvas.subviews.compactMap({ $0 as? NSButton }).first(where: { $0.toolTip == "Close tab" }) else { throw Failure.message("Top close control missing.") }
+                        button.performClick(nil)
+                    } else {
+                        canvas.updateMiddlePointer(at: local, overViewer: true, pressed: true)
+                        canvas.updateMiddlePointer(at: local, overViewer: true, pressed: false)
+                    }
+                }
+                guard try script("return count of tabs of w").int32Value == count,
+                      try script("return count of (tabs of w whose URL is \"\(url)\")").int32Value == 0,
+                      try script("return index of current tab of w").int32Value == previous else {
+                    throw Failure.message("Failed disposable tab close via " + mode)
+                }
+                diagnostic("PASS closing background tab via " + mode)
+            }
+            return
+        }
         if !CommandLine.arguments.contains("--verify-middle") {
         for populated in [true, false] {
             let setup = populated ? " with properties {URL:\"https://example.com/\"}" : ""
@@ -1523,6 +1647,7 @@ final class SafariView: NSView {
         guard hover?.testing != true else { return }
         let mouse = NSEvent.mouseLocation
         let local = canvas.convert(window.convertPoint(fromScreen: mouse), from: nil)
+        canvas.updateTopClose(at: viewerHit && window.frame.contains(mouse) ? local : nil)
         canvas.updateMiddlePointer(at: local, overViewer: viewerHit && window.frame.contains(mouse) && window.isVisible && !window.isMiniaturized,
                                    pressed: CGEventSource.buttonState(.hidSystemState, button: .center))
     }
@@ -1703,6 +1828,7 @@ final class SafariView: NSView {
     }
     func restore() async {
         active = false
+        canvas.updateTopClose(at: nil)
         resizeTask?.cancel(); resizeTask = nil
         pointerDisplayLink?.invalidate(); pointerDisplayLink = nil
         hover?.stop(); hover = nil

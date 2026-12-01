@@ -21,12 +21,35 @@ struct TabScrub {
     }
 }
 
+// Safari's tab scripting objects are addressed by their one-based position.
+@MainActor func closeSafariTab(windowID: CGWindowID, index: Int, count: Int, expectedURL: String? = nil) -> Bool {
+    guard count > 1, (1...count).contains(index) else { return false }
+    var guardURL = ""
+    if let expectedURL {
+        let quoted = expectedURL.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        guardURL = "if URL of t is not \"\(quoted)\" then return false"
+    }
+    let script = NSAppleScript(source: """
+        tell application id "com.apple.Safari"
+            set w to window id \(windowID)
+            if (count of tabs of w) is not \(count) then return false
+            set t to tab \(index) of w
+            \(guardURL)
+            close t
+            return true
+        end tell
+        """)
+    return script?.executeAndReturnError(nil).booleanValue == true
+}
+
 @MainActor final class TabPreview: NSStackView {
     func show(in canvas: NSView, windowID: CGWindowID, expanded: Bool = false) {
         let script = NSAppleScript(source: "tell application id \"com.apple.Safari\" to tell window id \(windowID) to get {URL of every tab, name of every tab}")
         var error: NSDictionary?
         guard let result = script?.executeAndReturnError(&error), error == nil, let urls = result.atIndex(1), urls.numberOfItems > 0 else { return }
         let titles = result.atIndex(2)
+        displayedURLs = (1...urls.numberOfItems).map { urls.atIndex($0)?.stringValue ?? "" }
+        self.expanded = expanded
         arrangedSubviews.forEach { $0.removeFromSuperview() }
         orientation = .vertical
         spacing = 4
@@ -70,6 +93,16 @@ struct TabScrub {
             addArrangedSubview(button)
             button.widthAnchor.constraint(equalToConstant: expanded ? 230 : 24).isActive = true
             button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+            if expanded && urls.numberOfItems > 1 {
+                let x = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close tab")!, target: self, action: #selector(closeRow(_:)))
+                x.tag = i
+                x.isBordered = false
+                x.toolTip = "Close tab"
+                x.frame = NSRect(x: 207, y: 1, width: 22, height: 22)
+                x.wantsLayer = true
+                x.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+                button.addSubview(x)
+            }
         }
         pinnedID = windowID
         if superview == nil {
@@ -85,7 +118,24 @@ struct TabScrub {
         guard let point else { scrub = TabScrub(); return }
         let local = convert(point, from: canvas)
         let row = arrangedSubviews.first(where: { $0.frame.contains(local) }) as? NSButton
-        if scrub.moved(to: point.y, row: row?.tag), let row { selectTab(row) }
+        if scrub.moved(to: point.y, row: row?.tag), let row, local.x < row.frame.maxX - 24 { selectTab(row) }
+    }
+
+    private var displayedURLs: [String] = []
+    private var expanded = false
+    @objc private func closeRow(_ sender: NSButton) { closeIndex(sender.tag) }
+    private func closeIndex(_ index: Int) {
+        guard displayedURLs.indices.contains(index - 1), let host = superview else { return }
+        _ = closeSafariTab(windowID: pinnedID, index: index, count: displayedURLs.count, expectedURL: displayedURLs[index - 1])
+        scrub = TabScrub()
+        show(in: host, windowID: pinnedID, expanded: expanded)
+    }
+    func closeAt(_ point: NSPoint, in canvas: NSView) -> Bool {
+        let local = convert(point, from: canvas)
+        guard visibleRect.contains(local),
+              let button = arrangedSubviews.first(where: { $0.frame.contains(local) }) as? NSButton else { return false }
+        closeIndex(button.tag)
+        return true
     }
 
     private var pinnedID: CGWindowID = 0
