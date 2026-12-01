@@ -707,13 +707,31 @@ final class SafariView: NSView {
     }
     var permissionRows: NSStackView!
     var dragHelp: NSView!
-    let readySize = NSSize(width: 360, height: 100)
+    private var tray: NSStatusItem?
+    private let enableItem = NSMenuItem()
+    private let autoItem = NSMenuItem()
+    private var automatic: Bool { UserDefaults.standard.object(forKey: "AutoPinSafari") as? Bool ?? true }
+    private let blurb = NSTextField(wrappingLabelWithString: "Safari runs full screen on a temporary display inside this window. Only the page stays visible. Move to the top for the address bar or to the left for tabs.")
+    private var windowReady = false
+    private func initialFrame() -> CGRect {
+        let saved = UserDefaults.standard.string(forKey: "PinnedViewerFrame").map(NSRectFromString)
+        let screens = NSScreen.screens
+        let screen = saved.flatMap { rect in screens.filter { $0.visibleFrame.intersects(rect) }.max {
+            let a = $0.visibleFrame.intersection(rect), b = $1.visibleFrame.intersection(rect)
+            return a.width * a.height < b.width * b.height
+        } } ?? NSScreen.main
+        let area = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1200, height: 800)
+        let valid = saved.flatMap { $0.width >= 640 && $0.height >= 480 ? $0 : nil }
+        let w = min(valid?.width ?? 1200, area.width), h = min(valid?.height ?? 800, area.height)
+        return CGRect(x: min(max(valid?.minX ?? area.midX - w/2, area.minX), area.maxX-w),
+                      y: min(max(valid?.minY ?? area.midY - h/2, area.minY), area.maxY-h), width: w, height: h)
+    }
     let setupSize = NSSize(width: 540, height: 310)
     var startTask: Task<Void, Never>?
     var resizeTask: Task<Void, Never>?
     var signalSources: [DispatchSourceSignal] = []
     let status = NSTextField(wrappingLabelWithString: "")
-    let startButton = NSButton(title: "Pin Safari in Fullscreen Window", target: nil, action: nil)
+    let startButton = NSButton(title: "Make Safari Full Screen", target: nil, action: nil)
     let stopButton = NSButton(title: "Restore Safari", target: nil, action: nil)
     let canvas = SafariView()
     var displayCapture: SidebarDisplayCapture?
@@ -780,14 +798,15 @@ final class SafariView: NSView {
         for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification] {
             notifications.addObserver(self, selector: #selector(displayAwake), name: name, object: nil)
         }
-        window = ViewerWindow(contentRect: NSRect(x: 0, y: 0, width: setupSize.width, height: setupSize.height), styleMask: [.nonactivatingPanel, .titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        window.title = "Fullscreen Window for Safari"
-        window.contentMinSize = setupSize
+        window = ViewerWindow(contentRect: NSRect(x: 0, y: 0, width: setupSize.width, height: setupSize.height), styleMask: [.nonactivatingPanel, .titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.title = "Minimalism for Safari"
+        window.contentMinSize = NSSize(width: 640, height: 440)
         window.delegate = self
         window.hidesOnDeactivate = false
         window.acceptsMouseMovedEvents = true
         window.isReleasedWhenClosed = false
-        window.center()
+        window.setFrame(initialFrame(), display: false)
+        windowReady = true
         let content = window.contentView!
         screenPermission = NSButton(title: "Enable Screen Recording", target: self, action: #selector(requestScreenPermission))
         accessibilityPermission = NSButton(title: "Enable Accessibility", target: self, action: #selector(requestAccessibilityPermission))
@@ -830,7 +849,7 @@ final class SafariView: NSView {
 
         let icon = AppIconDragView(frame: NSRect(x: 0, y: 0, width: 32, height: 32))
         icon.image = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
-        icon.toolTip = "Drag Safari Window into System Settings."
+        icon.toolTip = "Drag Minimalism for Safari into System Settings."
         icon.widthAnchor.constraint(equalToConstant: 32).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 32).isActive = true
         let dragHint = NSTextField(labelWithString: "App missing in Settings? Drag this icon into the list or click +.")
@@ -845,7 +864,9 @@ final class SafariView: NSView {
         status.maximumNumberOfLines = 3
         status.alignment = .center
         status.textColor = .secondaryLabelColor
-        controls = NSStackView(views: [permissionRows, dragHelp, status, startButton])
+        blurb.alignment = .center
+        blurb.preferredMaxLayoutWidth = 440
+        controls = NSStackView(views: [blurb, permissionRows, dragHelp, status, startButton])
         controls.orientation = .vertical
         controls.alignment = .centerX
         controls.spacing = 10
@@ -901,8 +922,26 @@ final class SafariView: NSView {
         let inputSettings = NSMenuItem(title: "Mouse and Keyboard Settings…", action: #selector(requestInputPermission), keyEquivalent: "")
         inputSettings.target = self; appMenu.addItem(inputSettings)
         appMenu.addItem(.separator())
-        appMenu.addItem(NSMenuItem(title: "Quit Safari Window", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        appMenu.addItem(NSMenuItem(title: "Quit Minimalism for Safari", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         NSApp.mainMenu = menu
+        let itemMenu = NSMenu()
+        itemMenu.autoenablesItems = false
+        let show = itemMenu.addItem(withTitle: "Show Minimalism for Safari", action: #selector(showViewer), keyEquivalent: "")
+        show.target = self
+        enableItem.title = "Enable Full Screen Safari"
+        enableItem.target = self; enableItem.action = #selector(toggleViewer)
+        itemMenu.addItem(enableItem)
+        autoItem.title = "Enable on Launch"
+        autoItem.target = self; autoItem.action = #selector(toggleAutomatic)
+        autoItem.state = automatic ? .on : .off
+        itemMenu.addItem(autoItem)
+        itemMenu.addItem(.separator())
+        let quit = itemMenu.addItem(withTitle: "Quit Minimalism for Safari", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quit.target = NSApp
+        tray = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        tray?.button?.image = NSImage(systemSymbolName: "rectangle.inset.filled", accessibilityDescription: "Minimalism for Safari")
+        tray?.button?.toolTip = "Minimalism for Safari"
+        tray?.menu = itemMenu
         updatePermissionControls()
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { if NSApp.isActive { self?.updatePermissionControls() } }
@@ -914,8 +953,26 @@ final class SafariView: NSView {
             source.setEventHandler { NSApp.terminate(nil) }
             source.resume(); signalSources.append(source)
         }
-        if CommandLine.arguments.contains("--verify-session") { start() }
+        if installed && !CommandLine.arguments.contains("--self-test-onboarding") &&
+            (automatic || CommandLine.arguments.contains("--verify-session")) {
+            continueAfterPermissions = true
+            updatePermissionControls()
+        }
+        if CommandLine.arguments.contains("--verify-menu-cycle") { Task { await verifyMenuCycle() } }
         diagnostic("viewer window ready id=\(window.windowNumber) visible=\(window.isVisible)")
+    }
+    private func verifyMenuCycle() async {
+        let original = window.frame
+        let number = window.windowNumber
+        await startTask?.value
+        guard active, window.frame == original, enableItem.state == .on else { diagnostic("FAIL automatic start or placement"); return }
+        toggleViewer()
+        await startTask?.value
+        guard !active, !controls.isHidden, window.frame == original, enableItem.state == .off else { diagnostic("FAIL menu disable or placement"); return }
+        toggleViewer()
+        await startTask?.value
+        guard active, window.windowNumber == number, window.frame == original, enableItem.state == .on else { diagnostic("FAIL menu re-enable or placement"); return }
+        diagnostic("PASS automatic launch and menu off/on in one window at \(NSStringFromRect(original))")
     }
     func updatePermissionControls() {
         guard screenPermission != nil else { return }
@@ -934,22 +991,36 @@ final class SafariView: NSView {
         dragHelp.isHidden = !needsPermissions || !installed
         startButton.isHidden = !ready || !installed
         startButton.isEnabled = installed && ready && !busy && !active
-        status.isHidden = installed && ready && lastFailure == nil
-        if !active && !busy && !controls.isHidden {
-            let size = installed && ready && lastFailure == nil ? readySize : setupSize
-            if window.contentMinSize != size {
-                window.contentMinSize = size
-                window.setContentSize(size)
-                window.center()
-            }
-        }
+        status.isHidden = installed && ready && lastFailure == nil && !busy
+        enableItem.state = active ? .on : .off
+        enableItem.isEnabled = installed && !busy
         if !installed {
-            status.stringValue = "Install first: drag Safari Window into Applications, then open that copy. Permissions are requested from the installed app."
+            status.stringValue = "Install first: drag Minimalism for Safari into Applications, then open that copy. Permissions are requested from the installed app."
         }
         if continueAfterPermissions && ready && !busy && !active {
             continueAfterPermissions = false
             start()
         }
+    }
+    @objc private func showViewer() {
+        window.deminiaturize(nil)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    @objc private func toggleViewer() {
+        if active { stop() }
+        else { showViewer(); continueAfterPermissions = true; updatePermissionControls() }
+    }
+    @objc private func toggleAutomatic() {
+        let enabled = !automatic
+        UserDefaults.standard.set(enabled, forKey: "AutoPinSafari")
+        autoItem.state = enabled ? .on : .off
+        if !enabled { continueAfterPermissions = false }
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showViewer()
+        if !flag && automatic && !busy && !active { continueAfterPermissions = true; updatePermissionControls() }
+        return false
     }
     func applicationDidBecomeActive(_ notification: Notification) { updatePermissionControls() }
     @objc func requestScreenPermission() {
@@ -969,7 +1040,7 @@ final class SafariView: NSView {
             } catch {
                 diagnostic("ScreenCaptureKit permission request: \(error.localizedDescription)")
                 NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
-                status.stringValue = "Screen Recording denied. In Settings use + to add /Applications/Fullscreen Window for Safari.app and enable it. Relaunch if macOS asks."
+                status.stringValue = "Screen Recording denied. In Settings use + to add /Applications/Minimalism for Safari.app and enable it. Relaunch if macOS asks."
             }
         }
     }
@@ -984,7 +1055,7 @@ final class SafariView: NSView {
         }
         _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-        status.stringValue = "Enable Safari Window in Accessibility, then return here and click Start."
+        status.stringValue = "Enable Minimalism for Safari in Accessibility, then return here and click Start."
     }
     @objc func requestInputPermission() {
         guard installed else { return }
@@ -997,10 +1068,10 @@ final class SafariView: NSView {
             let version = ProcessInfo.processInfo.operatingSystemVersion
             let splitSettings = version.majorVersion > 27 || (version.majorVersion == 27 && version.minorVersion >= 3)
             let pane = splitSettings ? "System & App Protection Override" : "Accessibility"
-            status.stringValue = "In \(pane), select Fullscreen Window for Safari and allow it to control Safari. Then return and click Pin Safari in Fullscreen Window."
+            status.stringValue = "In \(pane), select Minimalism for Safari and allow it to control Safari. Then return and click Make Safari Full Screen."
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                 if !NSWorkspace.shared.open(url) {
-                    status.stringValue = "Open System Settings → Privacy & Security → \(pane) and select Fullscreen Window for Safari."
+                    status.stringValue = "Open System Settings → Privacy & Security → \(pane) and select Minimalism for Safari."
                 }
             }
         }
@@ -1008,8 +1079,8 @@ final class SafariView: NSView {
     }
     @objc func permissionsHelp() {
         let alert = NSAlert()
-        alert.messageText = "Allow Safari Window manually"
-        alert.informativeText = "In System Settings → Privacy & Security, add Safari Window to Screen & System Audio Recording (Screen Recording on older macOS) and Accessibility. Relaunch this app if macOS asks. This app does not change those settings."
+        alert.messageText = "Allow Minimalism for Safari manually"
+        alert.informativeText = "In System Settings → Privacy & Security, add Minimalism for Safari to Screen & System Audio Recording (Screen Recording on older macOS) and Accessibility. Relaunch this app if macOS asks. This app does not change those settings."
         alert.runModal()
     }
     @objc func start() {
@@ -1021,16 +1092,15 @@ final class SafariView: NSView {
         }
         lastFailure = nil
         diagnostic("pin requested")
-        busy = true; startButton.isEnabled = false
-        status.stringValue = "Opening Safari Window…"
+        busy = true; enableItem.isEnabled = false; startButton.isEnabled = false
+        status.stringValue = "Opening Safari in this window…"
+        status.isHidden = false
         startTask = Task { @MainActor in
             do { try await setup() }
             catch { diagnostic("startup error: \(error.localizedDescription)"); await restore()
                 if !(error is CancellationError) {
-                    let alert = NSAlert()
-                    alert.messageText = "Couldn’t pin Safari"
-                    alert.informativeText = error.localizedDescription
-                    alert.beginSheetModal(for: window, completionHandler: nil)
+                    lastFailure = error.localizedDescription
+                    status.stringValue = error.localizedDescription
                 }
             }
             busy = false; updatePermissionControls(); scheduleViewportResize()
@@ -1143,15 +1213,12 @@ final class SafariView: NSView {
     }
     func setup() async throws {
         // Ask the capture API before moving Safari or creating any display.
-        let initialContent = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         screenAccessConfirmed = true; updatePermissionControls()
         try Task.checkCancellation()
-        guard let safari = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").first else {
-            throw Failure.message("Open the Safari window you want to pin.")
-        }
         let lookup = NSAppleScript(source: """
             tell application "Safari"
-                if (count of windows) = 0 then return 0
+                if (count of windows) = 0 then make new document
                 set chosen to front window
                 set miniaturized of chosen to false
                 return id of chosen
@@ -1162,6 +1229,7 @@ final class SafariView: NSView {
         guard lookupError == nil, chosenID > 0 else {
             throw Failure.message(lookupError == nil ? "Open the Safari window you want to pin." : "Safari could not identify its front window. Check Safari access in System Settings → Privacy & Security → Automation.")
         }
+        guard let safari = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").first else { throw Failure.message("Safari could not be opened.") }
         let app = AXUIElementCreateApplication(safari.processIdentifier)
         AXUIElementSetMessagingTimeout(app, 2)
         var candidateWindow: AXUIElement?
@@ -1220,13 +1288,8 @@ final class SafariView: NSView {
         diagnostic("starting; original Safari frame=\(pos) \(size)")
         originalDisplays = activeDisplays()
         status.stringValue = "Creating a temporary display…"
-        guard let screen = window.screen ?? NSScreen.main else { throw Failure.message("The viewer display is unavailable.") }
-        let saved = UserDefaults.standard.string(forKey: "PinnedViewerFrame").map(NSRectFromString).flatMap { $0.width >= 640 && $0.height >= 480 ? $0 : nil }
-        let workArea = (saved.flatMap { frame in NSScreen.screens.max { a, b in
-            let left = frame.intersection(a.visibleFrame), right = frame.intersection(b.visibleFrame)
-            return left.width * left.height < right.width * right.height
-        }.flatMap { $0.visibleFrame.intersects(frame) ? $0 : nil } } ?? screen).visibleFrame
-        let viewerSize = CGSize(width: min(saved?.width ?? 1200, workArea.width), height: min(saved?.height ?? 800, workArea.height))
+        let hostFrame = window.frame
+        let viewerSize = hostFrame.size
         let aspect = viewerSize.width / max(viewerSize.height, 1)
         let fits = size.width <= viewerSize.width && size.height <= viewerSize.height
         let minimumHeight = fits ? viewerSize.height : max(900, size.height + 120, (size.width + 80) / aspect)
@@ -1286,38 +1349,6 @@ final class SafariView: NSView {
         for _ in 0..<25 {
             if preparedStream != nil { break }
             try await Task.sleep(nanoseconds: 50_000_000)
-        }
-        // Hold the original window in place visually while WindowServer transfers it.
-        var preview: NSPanel?
-        defer { preview?.orderOut(nil) }
-        if preparedStream != nil, let source = initialContent.windows.first(where: { $0.windowID == UInt32(chosenID) }) {
-            let filter = SCContentFilter(desktopIndependentWindow: source)
-            let config = captureConfiguration(CGRect(origin: .zero, size: size))
-            config.ignoreShadowsSingleWindow = true
-            var snapshot: CGImage?
-            var finished = false
-            let previewTask = Task { @MainActor in
-                let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-                if !Task.isCancelled { snapshot = image; finished = true }
-            }
-            defer { previewTask.cancel() }
-            for _ in 0..<12 {
-                if finished { break }
-                try await Task.sleep(nanoseconds: 25_000_000)
-            }
-            if let image = snapshot {
-                let frame = CGRect(x: pos.x, y: CGDisplayBounds(CGMainDisplayID()).height - pos.y - size.height,
-                                   width: size.width, height: size.height)
-                let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-                let view = NSImageView()
-                view.image = NSImage(cgImage: image, size: size)
-                view.imageScaling = .scaleAxesIndependently
-                panel.contentView = view
-                panel.level = .floating
-                panel.hidesOnDeactivate = false
-                panel.orderFrontRegardless()
-                preview = panel
-            }
         }
         try Task.checkCancellation()
         func moveToVirtualDisplay() async throws {
@@ -1508,12 +1539,7 @@ final class SafariView: NSView {
         window.styleMask = [.nonactivatingPanel, .closable, .miniaturizable, .resizable]
         updateWindowCorners()
         window.contentMinSize = NSSize(width: 640, height: 480)
-        window.setContentSize(bounds.size)
-        if let saved {
-            window.setFrameOrigin(NSPoint(x: min(max(saved.minX, workArea.minX), workArea.maxX - viewerSize.width),
-                                          y: min(max(saved.minY, workArea.minY), workArea.maxY - viewerSize.height)))
-        } else if let preview { window.setFrameTopLeftPoint(NSPoint(x: preview.frame.minX, y: preview.frame.maxY)) }
-        else { window.center() }
+        window.setFrame(hostFrame, display: true)
         window.contentResizeIncrements = NSSize(width: 1, height: 1)
         AXUIElementSetMessagingTimeout(app, 0.25)
         AXUIElementSetMessagingTimeout(target, 0.25)
@@ -1521,7 +1547,6 @@ final class SafariView: NSView {
         safari.activate(options: [])
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(canvas)
-        preview?.orderOut(nil)
         diagnostic("pinned viewer interactive")
         status.stringValue = "Safari is full screen on the temporary display. Test clicks, scrolling and typing. ⌘. restores Safari. Input forwarding is experimental."
         hover.bounds = bounds
@@ -1851,7 +1876,7 @@ final class SafariView: NSView {
             let alert = NSAlert()
             alert.messageText = "Safari couldn’t close this tab."
             alert.informativeText = (error[NSAppleScript.errorNumber] as? Int) == -1743
-                ? "Allow Fullscreen Window for Safari to control Safari in System Settings → Privacy & Security → Automation."
+                ? "Allow Minimalism for Safari to control Safari in System Settings → Privacy & Security → Automation."
                 : "The pinned Safari window is unavailable."
             if window.attachedSheet == nil { alert.beginSheetModal(for: window) }
         }
@@ -2337,7 +2362,7 @@ final class SafariView: NSView {
         CGSize(width: window.frame.width, height: window.frame.height + chromeAllowance)
     }
     private func saveViewerFrame() {
-        if active, !closing, !window.inLiveResize {
+        if windowReady, !busy, !closing, !window.inLiveResize {
             UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: "PinnedViewerFrame")
         }
     }
@@ -2401,7 +2426,8 @@ final class SafariView: NSView {
     @objc func stop() {
         guard !busy else { return }
         busy = true
-        Task { @MainActor in
+        enableItem.isEnabled = false
+        startTask = Task { @MainActor in
             await restore()
             status.stringValue = lastFailure ?? "Safari restored. The temporary display has been removed."
             busy = false
@@ -2448,11 +2474,11 @@ final class SafariView: NSView {
         leftSlide = RevealSlide(); toolbarSlide = RevealSlide(); titleSlide = RevealSlide()
         sampleReveals(at: CACurrentMediaTime())
         canvasBottom.constant = 0
-        window.styleMask = [.nonactivatingPanel, .titled, .closable, .miniaturizable]
+        let hostFrame = window.frame
+        window.styleMask = [.nonactivatingPanel, .titled, .closable, .miniaturizable, .resizable]
         updateWindowCorners()
-        window.contentMinSize = setupSize
-        window.setContentSize(setupSize)
-        window.center()
+        window.contentMinSize = NSSize(width: 640, height: 440)
+        window.setFrame(hostFrame, display: true)
         canvas.isHidden = true
         controls.isHidden = false
         updatePermissionControls()
@@ -2465,7 +2491,12 @@ final class SafariView: NSView {
             self.displayAwake()
         }
     }
-    func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.terminate(nil); return false }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        continueAfterPermissions = false
+        sender.orderOut(nil)
+        if busy { startTask?.cancel() } else if active { stop() }
+        return false
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if terminationReady { return .terminateNow }
         guard !closing else { return .terminateCancel }

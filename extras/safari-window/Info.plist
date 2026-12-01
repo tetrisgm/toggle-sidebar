@@ -7,11 +7,11 @@
 	<key>CFBundleIdentifier</key>
 	<string>local.toggle-sidebar.safari-viewer</string>
 	<key>CFBundleName</key>
-	<string>Fullscreen Window for Safari</string>
+	<string>Minimalism for Safari</string>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>3</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.2</string>
+	<string>0.3</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSHighResolutionCapable</key>
@@ -19,13 +19,15 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleDisplayName</key>
-	<string>Fullscreen Window for Safari</string>
+	<string>Minimalism for Safari</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>CFBundleGetInfoString</key>
+	<string>View Safari full screen on a temporary display inside a desktop window. Only the page stays visible until you reveal the tabs or address bar.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Close the selected tab in your pinned Safari window when you press Command-W.</string>
+	<string>Open Safari in the viewer and control the tabs you select, create, and close.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Show Safari running on a temporary virtual display inside this desktop window.</string>
 </dict>

@@ -33,7 +33,7 @@ if CommandLine.arguments.contains("--self-test-visual-chrome") {
                                  backing: .buffered, defer: false)
         let bar = SlidingTitleBar(frame: NSRect(x: 0, y: 0, width: 800, height: 28))
         panel.contentView!.addSubview(bar)
-        let label = NSTextField(labelWithString: "Fullscreen Window for Safari")
+        let label = NSTextField(labelWithString: "Minimalism for Safari")
         label.frame = NSRect(x: 80, y: 3, width: 640, height: 22)
         bar.addSubview(label)
         let button = NSButton(frame: NSRect(x: 8, y: 6, width: 16, height: 16))
@@ -63,9 +63,9 @@ if CommandLine.arguments.contains("--self-test-visual-chrome") {
         require(delegate.accessibilityPermission.isHidden == AXIsProcessTrusted(), "accessibility state mismatch")
         let ready = delegate.installed && delegate.screenPermission.isHidden && delegate.accessibilityPermission.isHidden
         require(delegate.startButton.isEnabled == ready && delegate.startButton.isHidden == !ready, "start action should require permissions and installation")
-        require(delegate.canvas.isHidden && delegate.window.contentView?.bounds.size == (ready ? delegate.readySize : delegate.setupSize), "setup should open without the browsing canvas")
+        require(delegate.canvas.isHidden && delegate.window.frame.width >= 640 && delegate.window.frame.height >= 480, "setup should open without the browsing canvas")
         if ready {
-            require(delegate.controls.arrangedSubviews.filter { !$0.isHidden } == [delegate.startButton], "ready window should show only the pin button")
+            require(delegate.controls.arrangedSubviews.filter { !$0.isHidden }.contains(delegate.startButton), "ready window should show the pin button")
         }
         require((delegate.dragHelp as? NSStackView)?.arrangedSubviews.first is AppIconDragView, "draggable bundle icon missing")
         delegate.window.styleMask = [.resizable, .closable, .miniaturizable]

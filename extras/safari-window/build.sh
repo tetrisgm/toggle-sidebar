@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -eu
 cd "${0:h}"
-OUT="${1:-/Applications/Fullscreen Window for Safari.app}"
+OUT="${1:-/Applications/Minimalism for Safari.app}"
 [[ ! -e "$OUT" ]] || { print -u2 "Output already exists: $OUT (choose a new output path)"; exit 1; }
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT

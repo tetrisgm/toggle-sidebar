@@ -1,6 +1,6 @@
-# Safari Window prototype
+# Minimalism for Safari
 
-An experimental, standalone macOS viewer for the real Safari app. It creates a temporary
+A page-only desktop window for Safari. Move to the top for the address bar or to the left for tabs. It creates a temporary
 virtual display sized to fit the existing Safari window and the viewer’s proportions, moves a Safari window there, enters full screen, and streams
 that display into a normal desktop window. No BetterDisplay, BTT, VM, or login job is needed.
 Safari still has a full-screen Space on the virtual display; the physical displays stay on their desktops.
@@ -11,13 +11,13 @@ Requires macOS 14 or later and the Xcode command line tools:
 
 ```sh
 extras/safari-window/build.sh
-open "/Applications/Fullscreen Window for Safari.app"
+open "/Applications/Minimalism for Safari.app"
 ```
 
 The builder refuses to overwrite an existing app. Supply a new output path for another build:
 
 ```sh
-extras/safari-window/build.sh "/tmp/Safari Window.app"
+extras/safari-window/build.sh "/tmp/Minimalism for Safari.app"
 ```
 
 The builder signs with `Developer ID Application: Ramine Darabiha (52WM463HR2)` from the login keychain.
@@ -30,8 +30,8 @@ build, not a notarized release.
 Package a fresh build with an Applications shortcut:
 
 ```sh
-extras/safari-window/build.sh "/tmp/Safari Window Preview.app"
-extras/safari-window/package.sh "/tmp/Safari Window Preview.app" "/tmp/Safari Window Preview.dmg"
+extras/safari-window/build.sh "/tmp/Minimalism for Safari Preview.app"
+extras/safari-window/package.sh "/tmp/Minimalism for Safari Preview.app" "/tmp/Minimalism for Safari Preview.dmg"
 ```
 
 Open the DMG, drag the app to Applications, and launch that installed copy. Setup disables
@@ -39,7 +39,7 @@ permission requests outside `/Applications` or the user's Applications folder to
 access to a temporary build. The setup screen explains both permissions and offers a draggable
 app icon for Settings panes that accept app files; the + button is the fallback.
 Completed permission buttons disappear. After clicking an Enable button, setup continues automatically
-when both permissions are recognised; an already-approved launch retains the explicit Start button.
+when both permissions are recognised. The app opens in its last position and enables full-screen Safari by default.
 The app polls permission state while foregrounded and checks again on returning from Settings.
 It never grants access itself. A macOS-requested relaunch still requires reopening the app.
 
@@ -48,13 +48,13 @@ be completed for public distribution; packaging alone does not make it Gatekeepe
 
 ## Try it
 
-1. Open a normal Safari browser window.
-2. In Safari Window, use **Enable Screen Recording** and **Enable Accessibility**.
+1. Open Minimalism for Safari. It uses the front Safari window or opens one if needed.
+2. In Minimalism for Safari, use **Enable Screen Recording** and **Enable Accessibility**.
    The buttons request access and open the relevant System Settings pane when needed. Approve access yourself;
    the app does not grant permissions or change security settings.
    Each permission button disappears after access is recognised, including when returning from Settings.
-3. Setup continues after both approvals. If macOS requires a relaunch, quit and reopen Safari Window, then click **Pin Safari in Fullscreen Window**.
-4. The viewer becomes borderless. Test clicking, typing, scrolling, and moving toward the top edge.
+3. Setup continues after both approvals. If macOS requires a relaunch, quit and reopen Minimalism for Safari, to continue.
+4. The same window becomes borderless. In the menu bar, **Enable Full Screen Safari** switches the current session on or off. Turn off **Enable on Launch** to start with the **Make Safari Full Screen** button instead. **Show Minimalism for Safari** brings the window back. Test clicking, typing, scrolling, and moving toward the top edge.
 5. The viewer includes native hover controls: the left edge reveals a scrollable list of Safari tabs and slides the page to the right.
    The viewer clips the right edge until the list closes. Safari stays in Separate layout. It reads Safari’s reveal zone, delay and movement tolerance from `~/.config/edge-sidebar.json`
    (current defaults: 75 px, 40 ms and 8 px). Opening the list preserves the active tab. Move vertically to another row or click a row to switch tabs.
@@ -111,11 +111,11 @@ this prototype as a verified replacement for normal Safari browsing.
 Use the executable inside a built app:
 
 ```sh
-"/Applications/Fullscreen Window for Safari.app/Contents/MacOS/SafariWindow" --self-test-onboarding
-"/Applications/Fullscreen Window for Safari.app/Contents/MacOS/SafariWindow" --self-test-hover
-"/Applications/Fullscreen Window for Safari.app/Contents/MacOS/SafariWindow" --self-test-address
-"/Applications/Fullscreen Window for Safari.app/Contents/MacOS/SafariWindow" --self-test-mapping
-"/Applications/Fullscreen Window for Safari.app/Contents/MacOS/SafariWindow" --self-test-display
+"/Applications/Minimalism for Safari.app/Contents/MacOS/SafariWindow" --self-test-onboarding
+"/Applications/Minimalism for Safari.app/Contents/MacOS/SafariWindow" --self-test-hover
+"/Applications/Minimalism for Safari.app/Contents/MacOS/SafariWindow" --self-test-address
+"/Applications/Minimalism for Safari.app/Contents/MacOS/SafariWindow" --self-test-mapping
+"/Applications/Minimalism for Safari.app/Contents/MacOS/SafariWindow" --self-test-display
 ```
 
 The display check briefly adds a display, then verifies the original active-display IDs are restored.
@@ -127,7 +127,7 @@ The private API declarations were checked against
 For a bounded native integration check, launch the installed app with `--verify-session`. This mode pins Safari automatically:
 
 ```sh
-open "/Applications/Fullscreen Window for Safari.app" --args --verify-session
+open "/Applications/Minimalism for Safari.app" --args --verify-session
 ```
 
 After capture starts, the check reveals and hides the top toolbar, expands the left tab column, selects a different tab,

@@ -33,7 +33,7 @@ That's it. The agent clones the repo, checks BetterTouchTool, runs the installer
    ```
 3. Rest your pointer on the left side of a Finder window. The sidebar should pop out.
 
-Safari users can install the standalone [Fullscreen Window for Safari](extras/safari-window/README.md). It handles the top toolbar and left-edge tabs directly.
+Safari users can install the standalone [Minimalism for Safari](extras/safari-window/README.md). It handles the top toolbar and left-edge tabs directly.
 
 ## Apps it covers
 
@@ -166,7 +166,7 @@ format string.
 
 ## Experimental: full-screen Safari in a desktop window
 
-[Safari Window](extras/safari-window/README.md) is a standalone prototype that views the real Safari app
+[Minimalism for Safari](extras/safari-window/README.md) is a standalone prototype that views the real Safari app
 running full screen on a temporary virtual display. It includes permission buttons and a restore command.
 Virtual display creation and coordinate mapping are checked; interactive browsing still needs physical
 verification. It is separate from the installed sidebar helper.
