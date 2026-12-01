@@ -562,10 +562,15 @@ final class SafariView: NSView {
     }
     override func keyUp(with e: NSEvent) { forwardKey(e) }
     override func flagsChanged(with e: NSEvent) { forwardKey(e) }
+    var didReopenTab: (() -> Void)?
     func forwardKey(_ e: NSEvent) {
         guard inputEnabled else { return }
         updateAddressEditing(for: e)
         e.cgEvent?.copy()?.postToPid(targetPID)
+        if e.type == .keyDown, e.charactersIgnoringModifiers?.lowercased() == "t",
+           e.modifierFlags.intersection([.command, .shift, .control, .option]) == [.command, .shift] {
+            didReopenTab?()
+        }
     }
     func updateAddressEditing(for e: NSEvent) {
         if e.type == .keyDown {
@@ -657,6 +662,7 @@ final class SafariView: NSView {
     var pointerDisplayLink: CADisplayLink?
     let tabPreview = TabPreview()
     let expandedTabs = TabPreview()
+    private var reopenRefresh: Task<Void, Never>?
     let tabsScroll = NSScrollView()
     private let slidingTitle = SlidingTitleBar()
     private var leftSlide = RevealSlide()
@@ -1203,6 +1209,24 @@ final class SafariView: NSView {
 
             }
         }
+        canvas.didReopenTab = { [weak self] in
+            guard let self, self.leftSlide.target > 0, let document = self.tabsScroll.documentView,
+                  let id = self.canvas.targetWindowID else { return }
+            self.reopenRefresh?.cancel()
+            let previousCount = self.expandedTabs.arrangedSubviews.count
+            self.reopenRefresh = Task { @MainActor [weak self, weak document] in
+                for delay: UInt64 in [16, 32, 64, 128, 256, 512] {
+                    try? await Task.sleep(nanoseconds: delay * 1_000_000)
+                    guard !Task.isCancelled, let self, let document, self.active, self.leftSlide.target > 0,
+                          self.tabsScroll.documentView === document else { return }
+                    self.expandedTabs.show(in: document, windowID: id, expanded: true)
+                    if self.expandedTabs.arrangedSubviews.count > previousCount {
+                        self.expandedTabs.scrollSelectionIntoView()
+                        return
+                    }
+                }
+            }
+        }
         canvas.closeLeftTab = { [weak self] point in
             guard let self else { return false }
             if tabsScroll.superview != nil, tabsScroll.frame.contains(point) { return expandedTabs.closeAt(point, in: canvas) }
@@ -1290,7 +1314,7 @@ final class SafariView: NSView {
             verifiedSession = true
             do { try await hover.verify() }
             catch { diagnostic("FAIL hover integration: \(error.localizedDescription)") }
-            if CommandLine.arguments.contains("--verify-address-session") || CommandLine.arguments.contains("--verify-tab-close") {
+            if CommandLine.arguments.contains("--verify-address-session") || CommandLine.arguments.contains("--verify-tab-close") || CommandLine.arguments.contains("--verify-reopen") {
                 do { try await verifyAddressInteraction(hover) }
                 catch { diagnostic("FAIL address integration: \(error.localizedDescription)") }
             }
@@ -1301,6 +1325,9 @@ final class SafariView: NSView {
                 if NSRunningApplication(processIdentifier: self.canvas.targetPID) == nil { self.stop(); return }
                 self.canvas.refreshInputWindow()
                 if self.active {
+                    if self.leftSlide.target > 0, let document = self.tabsScroll.documentView, let id = self.canvas.targetWindowID {
+                        self.expandedTabs.show(in: document, windowID: id, expanded: true)
+                    }
                     self.hover?.refreshStartPage()
                     self.refreshAddressFocus()
                     self.refreshToolbarCrop()
@@ -1350,6 +1377,35 @@ final class SafariView: NSView {
         let count = try script("return count of tabs of w").int32Value
         hover.testing = true
         defer { hover.testing = false }
+        if CommandLine.arguments.contains("--verify-reopen") {
+            let marker = "sidebar-reopen-" + UUID().uuidString
+            let url = "data:text/html,<title>" + marker + "</title>"
+            defer {
+                hover.request(false)
+                _ = try? script("repeat with t in (tabs of w whose name is \"\(marker)\")\nclose t\nend repeat\nset current tab of w to tab \(previous) of w")
+            }
+            _ = try script("set current tab of w to (make new tab at end of tabs of w with properties {URL:\"\(url)\"})")
+            for _ in 0..<40 {
+                if try script("return name of current tab of w").stringValue == marker { break }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            guard try script("return name of current tab of w").stringValue == marker else { throw Failure.message("Reopen fixture failed to load.") }
+            _ = try script("close current tab of w")
+            hover.request(true)
+            guard let document = tabsScroll.documentView, expandedTabs.arrangedSubviews.count == count else { throw Failure.message("Initial sidebar is stale.") }
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let key = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [.command, .shift], timestamp: CACurrentMediaTime(), windowNumber: window.windowNumber, context: nil, characters: "T", charactersIgnoringModifiers: "T", isARepeat: false, keyCode: 17)!
+                canvas.forwardKey(key)
+            }
+            for _ in 0..<60 {
+                if expandedTabs.arrangedSubviews.count == count + 1 { break }
+                try await Task.sleep(nanoseconds: 25_000_000)
+            }
+            guard tabsScroll.documentView === document, hover.revealed, expandedTabs.arrangedSubviews.count == count + 1,
+                  try script("return name of current tab of w").stringValue == marker else { throw Failure.message("Restored tab failed to appear in the open sidebar.") }
+            diagnostic("PASS Command-Shift-T restored the disposable tab in the continuously open sidebar")
+            return
+        }
         if CommandLine.arguments.contains("--verify-tab-close") {
             let url = "about:blank#close-test-" + UUID().uuidString
             let originalToolbar = canvas.showsToolbar, originalProgress = canvas.toolbarProgress
@@ -1832,6 +1888,7 @@ final class SafariView: NSView {
         resizeTask?.cancel(); resizeTask = nil
         pointerDisplayLink?.invalidate(); pointerDisplayLink = nil
         hover?.stop(); hover = nil
+        reopenRefresh?.cancel(); reopenRefresh = nil
         heartbeat?.invalidate(); heartbeat = nil
         canvas.releaseButtons(); canvas.inputEnabled = false
         displayCapture?.stop(); displayCapture = nil

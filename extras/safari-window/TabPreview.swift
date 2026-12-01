@@ -44,11 +44,21 @@ struct TabScrub {
 
 @MainActor final class TabPreview: NSStackView {
     func show(in canvas: NSView, windowID: CGWindowID, expanded: Bool = false) {
-        let script = NSAppleScript(source: "tell application id \"com.apple.Safari\" to tell window id \(windowID) to get {URL of every tab, name of every tab}")
+        let script = NSAppleScript(source: "tell application id \"com.apple.Safari\" to tell window id \(windowID) to get {URL of every tab, name of every tab, index of current tab}")
         var error: NSDictionary?
         guard let result = script?.executeAndReturnError(&error), error == nil, let urls = result.atIndex(1), urls.numberOfItems > 0 else { return }
         let titles = result.atIndex(2)
-        displayedURLs = (1...urls.numberOfItems).map { urls.atIndex($0)?.stringValue ?? "" }
+        let newURLs = (1...urls.numberOfItems).map { urls.atIndex($0)?.stringValue ?? "" }
+        let newTitles = (1...urls.numberOfItems).map { titles?.atIndex($0)?.stringValue ?? "" }
+        let capacity = max(1, Int((canvas.bounds.height - 20) / 28))
+        let first = expanded ? 1 : max(1, urls.numberOfItems - capacity + 1)
+        selectedIndex = Int(result.atIndex(3)?.int32Value ?? 0)
+        if superview === canvas, pinnedID == windowID, self.expanded == expanded,
+           displayedURLs == newURLs, displayedTitles == newTitles, (arrangedSubviews.first as? NSButton)?.tag == first {
+            return
+        }
+        displayedURLs = newURLs
+        displayedTitles = newTitles
         self.expanded = expanded
         arrangedSubviews.forEach { $0.removeFromSuperview() }
         orientation = .vertical
@@ -65,8 +75,6 @@ struct TabScrub {
         sqlite3_prepare_v2(db, "SELECT uuid FROM page_url WHERE url = ?", -1, &query, nil)
         defer { sqlite3_finalize(query) }
 
-        let capacity = max(1, Int((canvas.bounds.height - 20) / 28))
-        let first = expanded ? 1 : max(1, urls.numberOfItems - capacity + 1)
         for i in first...urls.numberOfItems {
             let url = urls.atIndex(i)?.stringValue ?? ""
             var icon: NSImage?
@@ -111,8 +119,19 @@ struct TabScrub {
             leadingAnchor.constraint(equalTo: canvas.leadingAnchor).isActive = true
             topAnchor.constraint(equalTo: canvas.topAnchor, constant: 4).isActive = true
         }
+        if expanded, let scroll = canvas.enclosingScrollView {
+            canvas.frame.size.height = max(scroll.contentSize.height, fittingSize.height + 4)
+            canvas.layoutSubtreeIfNeeded()
+        }
     }
 
+    private var selectedIndex = 0
+    func scrollSelectionIntoView() {
+        guard let row = arrangedSubviews.first(where: { $0.tag == selectedIndex }) else { return }
+        row.scrollToVisible(row.bounds)
+    }
+
+    private var displayedTitles: [String] = []
     private var scrub = TabScrub()
     func trackPointer(_ point: NSPoint?, in canvas: NSView) {
         guard let point else { scrub = TabScrub(); return }
