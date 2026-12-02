@@ -11,6 +11,12 @@ def osa(cmd,*a):
     return r.stdout.strip()
 osa('get_string_variable "BTTActiveAppBundleIdentifier"')
 for t in json.load(open(sys.argv[1])):
+    for action in t.get('BTTActionsToExecute', []):
+        data = action.get('BTTAdditionalActionData', {})
+        marker = data.get('BTTAppleScriptString', '')
+        if marker in ('@step-half:-1', '@step-half:1'):
+            with open('step-half.applescript') as script:
+                data['BTTAppleScriptString'] = script.read().replace('SWIPE_DIRECTION', marker.split(':')[1])
     osa('delete_trigger (item 1 of argv)',t['BTTUUID'])
     print(osa('add_new_trigger (item 1 of argv)',json.dumps(t)), t.get('BTTTriggerName') or t.get('BTTTriggerTypeDescription') or t.get('BTTGestureNotes') or '')
 PY

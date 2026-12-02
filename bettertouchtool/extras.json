@@ -2,7 +2,7 @@
  {
   "BTTTriggerType": 100,
   "BTTTriggerTypeDescriptionReadOnly": "3 Finger Swipe Left",
-  "BTTTriggerTypeDescription": "Snap window under cursor to left half",
+  "BTTTriggerTypeDescription": "Move focused window one half-screen left",
   "BTTTriggerClass": "BTTTriggerTypeTouchpadAll",
   "BTTUUID": "5A1C0001-3F5W-4E00-A000-SNAPLEFT0001",
   "BTTOrder": 0,
@@ -10,26 +10,25 @@
    {
     "BTTTriggerParentUUID": "5A1C0001-3F5W-4E00-A000-SNAPLEFT0001",
     "BTTIsPureAction": true,
-    "BTTUUID": "5D003150-F52D-4B0D-BBFE-CDA3FE6590DD",
-    "BTTPredefinedActionType": 204,
-    "BTTPredefinedActionName": "Activate or Bring to Front Window Under Cursor",
-    "BTTOrder": 0
-   },
-   {
-    "BTTTriggerParentUUID": "5A1C0001-3F5W-4E00-A000-SNAPLEFT0001",
-    "BTTIsPureAction": true,
     "BTTUUID": "4720AD43-B589-49E3-B49A-18AA8A442257",
-    "BTTPredefinedActionType": 19,
-    "BTTPredefinedActionName": "Maximize Window Left Half",
-    "BTTOrder": 1
+    "BTTPredefinedActionType": 172,
+    "BTTPredefinedActionName": "Run AppleScript (Blocking)",
+    "BTTOrder": 0,
+    "BTTAdditionalActionData": {
+     "BTTAppleScriptString": "@step-half:-1",
+     "BTTScriptType": 0,
+     "BTTAppleScriptRunInBackground": false,
+     "BTTAppleScriptUsePath": false,
+     "BTTScriptLocation": 0
+    }
    }
   ],
-  "BTTGestureNotes": "Snap window under cursor to left half"
+  "BTTGestureNotes": "Move focused window one half-screen left"
  },
  {
   "BTTTriggerType": 101,
   "BTTTriggerTypeDescriptionReadOnly": "3 Finger Swipe Right",
-  "BTTTriggerTypeDescription": "Snap window under cursor to right half",
+  "BTTTriggerTypeDescription": "Move focused window one half-screen right",
   "BTTTriggerClass": "BTTTriggerTypeTouchpadAll",
   "BTTUUID": "5A1C0002-3F5W-4E00-A000-SNAPRIGHT001",
   "BTTOrder": 0,
@@ -37,21 +36,20 @@
    {
     "BTTTriggerParentUUID": "5A1C0002-3F5W-4E00-A000-SNAPRIGHT001",
     "BTTIsPureAction": true,
-    "BTTUUID": "8F7C8033-2FAC-4AA1-BA4D-CB015EA92DE9",
-    "BTTPredefinedActionType": 204,
-    "BTTPredefinedActionName": "Activate or Bring to Front Window Under Cursor",
-    "BTTOrder": 0
-   },
-   {
-    "BTTTriggerParentUUID": "5A1C0002-3F5W-4E00-A000-SNAPRIGHT001",
-    "BTTIsPureAction": true,
     "BTTUUID": "D2E9A91D-5E65-41BC-AB17-9368CB76F41B",
-    "BTTPredefinedActionType": 20,
-    "BTTPredefinedActionName": "Maximize Window Right Half",
-    "BTTOrder": 1
+    "BTTPredefinedActionType": 172,
+    "BTTPredefinedActionName": "Run AppleScript (Blocking)",
+    "BTTOrder": 0,
+    "BTTAdditionalActionData": {
+     "BTTAppleScriptString": "@step-half:1",
+     "BTTScriptType": 0,
+     "BTTAppleScriptRunInBackground": false,
+     "BTTAppleScriptUsePath": false,
+     "BTTScriptLocation": 0
+    }
    }
   ],
-  "BTTGestureNotes": "Snap window under cursor to right half"
+  "BTTGestureNotes": "Move focused window one half-screen right"
  },
  {
   "BTTTriggerType": 103,

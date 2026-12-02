@@ -154,7 +154,7 @@ installed by default: `bettertouchtool/restore.sh extras.json` adds them.
 
 | Input | Result |
 |---|---|
-| 3-finger swipe left / right | Snap the window under the pointer to the left / right half of the screen |
+| 3-finger swipe left / right | Move the focused window one half-screen left / right, crossing onto the adjacent display when it reaches the edge |
 | 3-finger swipe up / down | Mission Control / Show Desktop (turn the macOS three-finger gestures off in System Settings → Trackpad → More Gestures) |
 | Home / End | Send Cmd+Up / Cmd+Down |
 | 3-finger click | Close the current tab (Cmd+W) |
