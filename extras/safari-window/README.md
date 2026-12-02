@@ -1,5 +1,7 @@
 # Minimalism for Safari
 
+Development moved to [tetrisgm/minimalism-for-safari](https://github.com/tetrisgm/minimalism-for-safari) (private repository). This directory preserves the public documentation and earlier source.
+
 A page-only desktop window for Safari. Move to the top for the address bar or to the left for tabs. It creates a temporary
 virtual display sized to fit the existing Safari window and the viewer’s proportions, moves a Safari window there, enters full screen, and streams
 that display into a normal desktop window. Each Safari browser window you use gets its own viewer and temporary display.
