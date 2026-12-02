@@ -10,7 +10,7 @@ Safari manages the window and its native chrome. On permitted HTTP and HTTPS pag
 
 Run `node tests/window-routing.cjs` from this folder to exercise tab identity and restore routing with simulated Safari APIs. For a real Safari check, open the signed host, open Safari Settings from the host and enable the extension for a test profile. Use a disposable tab containing an unfinished form. Toggle compact mode and back, check the form contents and repeat with the original window closed.
 
-For TestFlight, select the host scheme and archive for generic macOS. On the signing Mac, run `xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportOptionsPlist ExportOptions.plist -exportPath "$EXPORT_DIR"` from this folder. The export uses the installed Store profiles for the host and extension and the team’s local app and installer signing identities. Validate the archive in Xcode Organizer before uploading to App Store Connect. External testing is subject to Beta App Review.
+For TestFlight, select the host scheme and archive for generic macOS. Using the signed-in Xcode account on this Mac, run `xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportOptionsPlist ExportOptions.plist -exportPath "$EXPORT_DIR" -allowProvisioningUpdates` from this folder. Xcode uses the team’s cloud-managed distribution signing through its account session. Leave the App Store Connect API key flags off this export. Validate the archive in Xcode Organizer before uploading to App Store Connect. External testing is subject to Beta App Review.
 
 [Apple’s Safari web extension distribution documentation](https://developer.apple.com/documentation/safariservices/running-your-safari-web-extension)
 
